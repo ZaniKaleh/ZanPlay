@@ -9,11 +9,14 @@ import android.app.PictureInPictureParams
 import android.media.MediaMetadataRetriever
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +24,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -59,9 +65,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalContext
 import androidx.documentfile.provider.DocumentFile
@@ -84,6 +93,7 @@ private enum class AppTab { HOME, AUDIO, VIDEO }
 private enum class ThemeChoice { RED, YELLOW, BLUE }
 private val LocalPlayerAccent = staticCompositionLocalOf { Color(0xFFE53935) }
 private val LocalPlayerPanel = staticCompositionLocalOf { Color(0xFF202020) }
+private val LocalThemeChoice = staticCompositionLocalOf { ThemeChoice.RED }
 
 private data class ThemeColors(val accent: Color, val background: Color, val panel: Color)
 
@@ -135,9 +145,11 @@ private fun savePlaylists(context: android.content.Context, playlists: List<Save
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController by mutableStateOf<MediaController?>(null)
+    private var currentSeekSeconds by mutableStateOf(10)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentSeekSeconds = getSharedPreferences("player", MODE_PRIVATE).getInt("seek_seconds", 10)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         controllerFuture?.addListener({
@@ -146,8 +158,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             ZanPlayerHome(
                 controller = mediaController,
-                seekSeconds = getSharedPreferences("player", MODE_PRIVATE).getInt("seek_seconds", 10),
+                seekSeconds = currentSeekSeconds,
                 onSeekSecondsChange = { seconds ->
+                    currentSeekSeconds = seconds
                     getSharedPreferences("player", MODE_PRIVATE).edit().putInt("seek_seconds", seconds).apply()
                 },
                 onPlayMedia = { queue, index ->
@@ -252,9 +265,13 @@ private fun ZanPlayerHome(
     var menuExpanded by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("") }
     var currentFile by remember { mutableStateOf<MediaFile?>(null) }
+    var nowPlaying by remember { mutableStateOf<MediaFile?>(null) }
+    var isPlaybackActive by remember { mutableStateOf(controller?.isPlaying == true) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var playlists by remember { mutableStateOf(loadPlaylists(context)) }
     var playlistView by remember { mutableStateOf(false) }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var playlistAddTargetId by remember { mutableStateOf<String?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf(setOf<String>()) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -264,11 +281,27 @@ private fun ZanPlayerHome(
 
     LaunchedEffect(playlists) { savePlaylists(context, playlists) }
 
+    LaunchedEffect(controller, media) {
+        while (true) {
+            isPlaybackActive = controller?.isPlaying == true
+            val activeUri = controller?.currentMediaItem?.localConfiguration?.uri?.toString()
+            if (activeUri != null) {
+                val activeFile = media.firstOrNull { it.uri.toString() == activeUri }
+                if (activeFile != null) {
+                    nowPlaying = activeFile
+                    if (currentFile != null) currentFile = activeFile
+                }
+            }
+            delay(500)
+        }
+    }
+
     fun addToNewPlaylist(name: String, uris: List<String>) {
         val cleanName = name.trim()
-        if (cleanName.isEmpty() || uris.isEmpty()) return
+        if (cleanName.isEmpty()) return
+        val newId = java.util.UUID.randomUUID().toString()
         playlists = playlists + SavedPlaylist(
-            id = java.util.UUID.randomUUID().toString(),
+            id = newId,
             name = cleanName,
             kind = currentKind,
             uris = uris.distinct()
@@ -276,15 +309,22 @@ private fun ZanPlayerHome(
         playlistName = ""
         selectedUris = emptySet()
         selectionMode = false
+        playlistView = true
+        selectedPlaylistId = newId
+        playlistAddTargetId = null
         showAddDialog = false
     }
 
     fun addToPlaylist(playlistId: String, uris: List<String>) {
         playlists = playlists.map { playlist ->
-            if (playlist.id == playlistId) playlist.copy(uris = (playlist.uris + uris).distinct()) else playlist
+            if (playlist.id == playlistId) {
+                val compatibleUris = uris.filter { uri -> media.any { it.uri.toString() == uri && it.kind == playlist.kind } }
+                playlist.copy(uris = (playlist.uris + compatibleUris).distinct())
+            } else playlist
         }
         selectedUris = emptySet()
         selectionMode = false
+        playlistAddTargetId = null
         showAddDialog = false
     }
 
@@ -310,6 +350,7 @@ private fun ZanPlayerHome(
     LaunchedEffect(savedFolder) {
         if (folderUri != null) scan(folderUri!!)
     }
+    BackHandler(enabled = currentFile != null) { currentFile = null }
 
     MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
         primary = colors.accent,
@@ -318,7 +359,11 @@ private fun ZanPlayerHome(
         onPrimary = Color.Black,
         onSurface = Color.White
     )) {
-      CompositionLocalProvider(LocalPlayerAccent provides colors.accent, LocalPlayerPanel provides colors.panel) {
+      CompositionLocalProvider(
+          LocalPlayerAccent provides colors.accent,
+          LocalPlayerPanel provides colors.panel,
+          LocalThemeChoice provides themeChoice
+      ) {
         Surface(modifier = Modifier.fillMaxSize(), color = colors.background, contentColor = Color.White) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
@@ -347,14 +392,8 @@ private fun ZanPlayerHome(
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("◉", color = red, style = MaterialTheme.typography.headlineMedium,
+                        Text("✣", color = red, style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.clickable { menuExpanded = true }.padding(horizontal = 10.dp))
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                            DropdownMenuItem(text = { Text("Beranda") }, onClick = { activeTab = AppTab.HOME; menuExpanded = false })
-                            DropdownMenuItem(text = { Text("Audio") }, onClick = { activeTab = AppTab.AUDIO; menuExpanded = false })
-                            DropdownMenuItem(text = { Text("Video") }, onClick = { activeTab = AppTab.VIDEO; menuExpanded = false })
-                            DropdownMenuItem(text = { Text("Tema") }, onClick = { showThemeDialog = true; menuExpanded = false })
-                        }
                     }
                 }
 
@@ -373,14 +412,18 @@ private fun ZanPlayerHome(
                         onBack = { currentFile = null }
                     )
                 } else if (activeTab == AppTab.HOME) {
-                    Card(shape = RoundedCornerShape(topStart = 4.dp, topEnd = 28.dp, bottomEnd = 4.dp, bottomStart = 20.dp)) {
-                        Column(Modifier.fillMaxWidth().background(colors.panel).padding(18.dp)) {
-                            Text("PERPUSTAKAAN", color = red, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            Text(if (folderUri == null) "Pilih folder untuk memindai media." else "Folder media tersimpan dan siap dipindai ulang.")
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick = { folderPicker.launch(folderUri) }) {
-                                Text(if (folderUri == null) "Pilih folder media" else "Ganti folder")
+                    Card(shape = RoundedCornerShape(topStart = 6.dp, topEnd = 34.dp, bottomEnd = 6.dp, bottomStart = 26.dp)) {
+                        Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(colors.panel, colors.background))).padding(20.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text("MEDIA VAULT  /  01", color = red, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                                    Text("ZP", color = red.copy(alpha = 0.35f), style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Black)
+                                }
+                                Text("YOUR MEDIA.\nYOUR RULES.", color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black, lineHeight = 34.sp)
+                                Text(if (folderUri == null) "Pilih folder untuk membangun pustaka lokalmu." else "Pustaka lokal siap dipindai kapan saja.", color = Color.LightGray)
+                                Button(onClick = { folderPicker.launch(folderUri) }) {
+                                    Text(if (folderUri == null) "Pilih folder media" else "Ganti folder")
+                                }
                             }
                         }
                     }
@@ -392,23 +435,32 @@ private fun ZanPlayerHome(
                             activeTab = AppTab.VIDEO
                         }
                     }
-                    Text("Putar terakhir", color = red, fontWeight = FontWeight.Bold)
-                    Text("Belum ada media diputar")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text("QUICK ACCESS", color = red, fontWeight = FontWeight.ExtraBold)
+                            Text(if (nowPlaying == null) "Belum ada pemutaran terakhir" else "Lanjutkan dari media terakhir")
+                        }
+                        if (nowPlaying != null) Text("OPEN ↗", color = red, modifier = Modifier.clickable { currentFile = nowPlaying }.padding(8.dp))
+                    }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { folderPicker.launch(folderUri) }) { Text("Pilih folder") }
                         if (folderUri != null) Button(onClick = { scan(folderUri!!) }) { Text("Pindai ulang") }
-                        Button(onClick = { playlistView = !playlistView; selectedPlaylistId = null; selectionMode = false }) {
+                        Button(onClick = { playlistView = !playlistView; selectedPlaylistId = null; selectionMode = false; playlistAddTargetId = null }) {
                             Text(if (playlistView) "Semua media" else "Playlist")
                         }
                     }
                     if (!playlistView && selectionMode) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("${selectedUris.size} dipilih", modifier = Modifier.weight(1f))
-                            TextButton(onClick = { selectedUris = emptySet(); selectionMode = false }) { Text("Batal") }
+                            TextButton(onClick = { selectedUris = emptySet(); selectionMode = false; playlistAddTargetId = null }) { Text("Batal") }
                             Button(onClick = {
-                                pendingUris = selectedUris.toList()
-                                showAddDialog = true
+                                val chosen = selectedUris.toList()
+                                val target = playlistAddTargetId
+                                if (target != null) addToPlaylist(target, chosen) else {
+                                    pendingUris = chosen
+                                    showAddDialog = true
+                                }
                             }, enabled = selectedUris.isNotEmpty()) { Text("Ke playlist") }
                         }
                     } else if (!playlistView && !selectionMode) {
@@ -420,8 +472,17 @@ private fun ZanPlayerHome(
                             Text("Memindai folder…")
                         }
                     } else if (!playlistView) {
-                        val shown = media.filter { it.kind == currentKind }
-                        if (shown.isEmpty()) Text("Belum ada media. Pilih folder untuk memindai.")
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Cari nama media") },
+                            leadingIcon = { Text("⌕", color = red) },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        val shown = media.filter { it.kind == currentKind && it.name.contains(searchQuery, ignoreCase = true) }
+                        if (shown.isEmpty()) Text(if (searchQuery.isBlank()) "Folder ini belum punya media yang didukung." else "Tidak ada hasil untuk ‘$searchQuery’. ")
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             items(shown, key = { it.uri.toString() }) { item ->
                                 if (selectionMode) {
@@ -431,13 +492,18 @@ private fun ZanPlayerHome(
                                     }
                                 } else MediaRow(item) {
                                     currentFile = item
+                                    nowPlaying = item
                                     onPlayMedia(shown, shown.indexOf(item))
                                 }
                             }
                         }
                     } else if (selectedPlaylistId == null) {
                         val matchingPlaylists = playlists.filter { it.kind == currentKind }
-                        if (matchingPlaylists.isEmpty()) Text("Belum ada playlist ${if (currentKind == MediaKind.AUDIO) "audio" else "video"}.")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("PLAYLIST ${if (currentKind == MediaKind.AUDIO) "AUDIO" else "VIDEO"}", color = red, fontWeight = FontWeight.ExtraBold)
+                            Button(onClick = { pendingUris = emptyList(); playlistName = ""; showAddDialog = true }) { Text("＋ Buat playlist") }
+                        }
+                        if (matchingPlaylists.isEmpty()) Text("Belum ada playlist. Buat playlist baru untuk mulai mengatur koleksi.")
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             items(matchingPlaylists, key = { it.id }) { playlist ->
                                 PlaylistRow(playlist, onClick = { selectedPlaylistId = playlist.id }, onDelete = {
@@ -448,16 +514,34 @@ private fun ZanPlayerHome(
                     } else {
                         val playlist = playlists.firstOrNull { it.id == selectedPlaylistId }
                         val playlistMedia = playlist?.uris.orEmpty().mapNotNull { uri -> media.firstOrNull { it.uri.toString() == uri } }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("‹ Playlist", color = red, modifier = Modifier.clickable { selectedPlaylistId = null }.padding(6.dp))
-                            Text(playlist?.name.orEmpty(), fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Column {
+                                Text("‹ Semua playlist", color = red, modifier = Modifier.clickable { selectedPlaylistId = null }.padding(vertical = 4.dp))
+                                Text(playlist?.name.orEmpty(), fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
+                            }
+                            TextButton(onClick = {
+                                playlistAddTargetId = playlist?.id
+                                playlistView = false
+                                selectionMode = true
+                                selectedUris = emptySet()
+                            }) { Text("＋ Tambah media") }
                         }
                         if (playlistMedia.isEmpty()) Text("File playlist tidak tersedia. Pindai ulang folder sumber.")
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             items(playlistMedia, key = { it.uri.toString() }) { item ->
-                                MediaRow(item) {
-                                    currentFile = item
-                                    onPlayMedia(playlistMedia, playlistMedia.indexOf(item))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) {
+                                        MediaRow(item) {
+                                            currentFile = item
+                                            nowPlaying = item
+                                            onPlayMedia(playlistMedia, playlistMedia.indexOf(item))
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        playlists = playlists.map { saved ->
+                                            if (saved.id == playlist?.id) saved.copy(uris = saved.uris.filterNot { it == item.uri.toString() }) else saved
+                                        }
+                                    }) { Text("Hapus") }
                                 }
                             }
                         }
@@ -465,11 +549,20 @@ private fun ZanPlayerHome(
                     if (scanMessage.isNotBlank()) Text(scanMessage, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                 }
 
-                if (activeTab == AppTab.HOME) Spacer(Modifier.weight(1f))
+                if (currentFile == null && nowPlaying != null) {
+                    MiniPlayerCard(
+                        file = nowPlaying!!,
+                        playing = isPlaybackActive,
+                        accent = red,
+                        onOpen = { currentFile = nowPlaying },
+                        onTogglePlayback = { if (isPlaybackActive) controller?.pause() else controller?.play() }
+                    )
+                }
+                if (activeTab == AppTab.HOME && currentFile == null) Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                    BottomTab("BERANDA", activeTab == AppTab.HOME, red) { activeTab = AppTab.HOME }
-                    BottomTab("AUDIO", activeTab == AppTab.AUDIO, red) { activeTab = AppTab.AUDIO }
-                    BottomTab("VIDEO", activeTab == AppTab.VIDEO, red) { activeTab = AppTab.VIDEO }
+                    BottomTab("BERANDA", activeTab == AppTab.HOME, red) { activeTab = AppTab.HOME; playlistAddTargetId = null }
+                    BottomTab("AUDIO", activeTab == AppTab.AUDIO, red) { activeTab = AppTab.AUDIO; playlistAddTargetId = null }
+                    BottomTab("VIDEO", activeTab == AppTab.VIDEO, red) { activeTab = AppTab.VIDEO; playlistAddTargetId = null }
                 }
             }
             if (showAddDialog) {
@@ -481,10 +574,12 @@ private fun ZanPlayerHome(
                             OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Nama playlist baru") }, singleLine = true)
                             Text("Playlist ${if (currentKind == MediaKind.AUDIO) "audio" else "video"} yang tersedia:")
                             val eligible = playlists.filter { it.kind == currentKind }
-                            if (eligible.isEmpty()) Text("Belum ada playlist sejenis.")
-                            eligible.forEach { playlist ->
-                                TextButton(onClick = { addToPlaylist(playlist.id, pendingUris) }) {
-                                    Text("Tambah ke ${playlist.name}")
+                            if (pendingUris.isNotEmpty()) {
+                                if (eligible.isEmpty()) Text("Belum ada playlist sejenis.")
+                                eligible.forEach { playlist ->
+                                    TextButton(onClick = { addToPlaylist(playlist.id, pendingUris) }) {
+                                        Text("Tambah ke ${playlist.name}")
+                                    }
                                 }
                             }
                         }
@@ -496,6 +591,26 @@ private fun ZanPlayerHome(
                     },
                     dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("Batal") } }
                 )
+            }
+            if (menuExpanded) {
+                Dialog(onDismissRequest = { menuExpanded = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                    Column(
+                        modifier = Modifier.size(330.dp).background(colors.panel, CircleShape)
+                            .border(2.dp, red.copy(alpha = 0.8f), CircleShape).padding(26.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("NAVIGATION", color = red, fontWeight = FontWeight.Black, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadialMenuOption("⌂", "HOME", red) { activeTab = AppTab.HOME; playlistAddTargetId = null; menuExpanded = false }
+                            RadialMenuOption("♫", "AUDIO", red) { activeTab = AppTab.AUDIO; playlistAddTargetId = null; menuExpanded = false }
+                            RadialMenuOption("▶", "VIDEO", red) { activeTab = AppTab.VIDEO; playlistAddTargetId = null; menuExpanded = false }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        TextButton(onClick = { menuExpanded = false; showThemeDialog = true }) { Text("PILIH TEMA  ↗", color = red, fontWeight = FontWeight.Bold) }
+                    }
+                }
             }
             if (showThemeDialog) {
                 AlertDialog(
@@ -552,6 +667,49 @@ private fun BottomTab(title: String, selected: Boolean, accent: Color, onClick: 
 }
 
 @Composable
+private fun RadialMenuOption(icon: String, label: String, accent: Color, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier.size(64.dp).background(accent.copy(alpha = 0.14f), CircleShape)
+                .border(1.dp, accent.copy(alpha = 0.8f), CircleShape).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) { Text(icon, color = accent, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MiniPlayerCard(
+    file: MediaFile,
+    playing: Boolean,
+    accent: Color,
+    onOpen: () -> Unit,
+    onTogglePlayback: () -> Unit
+) {
+    val panel = LocalPlayerPanel.current
+    Card(shape = RoundedCornerShape(topStart = 20.dp, topEnd = 8.dp, bottomEnd = 20.dp, bottomStart = 8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(panel).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(44.dp).background(accent.copy(alpha = 0.18f), RoundedCornerShape(topStart = 14.dp, bottomEnd = 14.dp)),
+                contentAlignment = Alignment.Center
+            ) { Text(if (file.kind == MediaKind.AUDIO) "♫" else "▶", color = accent) }
+            Column(Modifier.weight(1f).clickable(onClick = onOpen)) {
+                Text("SEDANG DIPUTAR", color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(onClick = onTogglePlayback) {
+                Text(if (playing) "Ⅱ" else "▶", color = accent, style = MaterialTheme.typography.titleLarge)
+            }
+            Text("↗", color = accent, modifier = Modifier.clickable(onClick = onOpen).padding(6.dp))
+        }
+    }
+}
+
+@Composable
 private fun SelectableMediaRow(item: MediaFile, selected: Boolean, onToggle: () -> Unit) {
     val panel = LocalPlayerPanel.current
     Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
@@ -586,6 +744,37 @@ private fun PlaylistRow(playlist: SavedPlaylist, onClick: () -> Unit, onDelete: 
 }
 
 @Composable
+private fun MediaArtwork(kind: MediaKind) {
+    val accent = LocalPlayerAccent.current
+    val panel = LocalPlayerPanel.current
+    val theme = LocalThemeChoice.current
+    val symbol = if (kind == MediaKind.AUDIO) "♫" else "▶"
+    when (theme) {
+        ThemeChoice.RED -> Box(
+            Modifier.size(52.dp).background(accent.copy(alpha = 0.18f), RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp))
+                .border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)),
+            contentAlignment = Alignment.Center
+        ) { Text(symbol, color = accent, style = MaterialTheme.typography.headlineSmall) }
+        ThemeChoice.YELLOW -> Box(
+            Modifier.size(52.dp).background(panel, RoundedCornerShape(12.dp)).border(2.dp, accent, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("TV", color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black)
+                Text(symbol, color = Color(0xFFFF6BB5), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        ThemeChoice.BLUE -> Box(
+            Modifier.size(52.dp).background(accent.copy(alpha = 0.13f), CircleShape).border(1.dp, accent.copy(alpha = 0.7f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(symbol, color = accent, style = MaterialTheme.typography.headlineSmall)
+            Text("·", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.align(Alignment.TopEnd).padding(end = 10.dp))
+        }
+    }
+}
+
+@Composable
 private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
     val accent = LocalPlayerAccent.current
     val panel = LocalPlayerPanel.current
@@ -596,7 +785,7 @@ private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(if (item.kind == MediaKind.AUDIO) "♫" else "▶", color = accent, style = MaterialTheme.typography.headlineSmall)
+            MediaArtwork(item.kind)
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 Text("${item.extension} • ${if (item.kind == MediaKind.AUDIO) "Audio" else "Video"}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
