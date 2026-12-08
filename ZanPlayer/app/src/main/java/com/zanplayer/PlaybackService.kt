@@ -91,9 +91,6 @@ private class ThemeBannerNotificationProvider(private val context: PlaybackServi
         return MediaNotification(base.notificationId, bannerNotification)
     }
 
-    override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
-        baseProvider.notificationChannelInfo
-
     override fun handleCustomCommand(session: MediaSession, action: String, extras: android.os.Bundle): Boolean =
         baseProvider.handleCustomCommand(session, action, extras)
 }

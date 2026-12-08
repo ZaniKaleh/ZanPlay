@@ -1119,7 +1119,6 @@ private fun MediaInfoDialog(item: MediaFile, onDismiss: () -> Unit) {
 }
 
 @Composable
-@Composable
 private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, accent: Color, audioMode: Boolean = false) {
     val transition = rememberInfiniteTransition(label = "player-frame-${theme.name}")
     val phase by transition.animateFloat(
