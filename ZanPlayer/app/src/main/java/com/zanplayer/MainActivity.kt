@@ -530,7 +530,6 @@ private fun ZanPlayerHome(
                         seekSeconds = seekSeconds,
                         onSeekSecondsChange = onSeekSecondsChange,
                         modifier = Modifier.weight(1f),
-                        modifier = Modifier.weight(1f),
                         onAddToPlaylist = {
                             pendingUris = listOf(currentFile!!.uri.toString())
                             showAddDialog = true
