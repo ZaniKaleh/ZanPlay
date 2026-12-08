@@ -586,7 +586,6 @@ private fun PlaylistRow(playlist: SavedPlaylist, onClick: () -> Unit, onDelete: 
 }
 
 @Composable
-@Composable
 private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
     val accent = LocalPlayerAccent.current
     val panel = LocalPlayerPanel.current
