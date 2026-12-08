@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
                                 .setUri(file.uri)
                                 .setMediaId(file.kind.name)
                                 .setMediaMetadata(MediaMetadata.Builder().setTitle(file.name)
+                                    .setArtist("${if (file.kind == MediaKind.AUDIO) "Audio" else "Video"} • ${file.extension}")
                                     .setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER).build())
                                 .build()
                         }
@@ -1134,84 +1135,178 @@ private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, a
         label = "player-frame-phase"
     )
 
-    Box(Modifier.fillMaxWidth().height(250.dp)) {
-        Canvas(Modifier.fillMaxSize()) {
+    val outerPadding = when (theme) {
+        ThemeChoice.YELLOW -> androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 22.dp, top = 30.dp, bottom = 16.dp)
+        ThemeChoice.RED -> androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 16.dp)
+        ThemeChoice.BLUE -> androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 16.dp)
+    }
+
+    Box(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
             when (theme) {
                 ThemeChoice.YELLOW -> {
-                    drawRect(Color(0xFF050505))
-                    drawLine(accent, Offset(w * 0.455f, h * 0.14f), Offset(w * 0.37f, h * 0.02f), 4.dp.toPx())
-                    drawLine(accent, Offset(w * 0.545f, h * 0.14f), Offset(w * 0.65f, h * 0.015f), 4.dp.toPx())
-                    drawRect(accent, Offset(w * 0.025f, h * 0.14f), Size(w * 0.95f, h * 0.78f))
-                    drawRect(Color(0xFF0E0E0E), Offset(w * 0.038f, h * 0.16f), Size(w * 0.924f, h * 0.74f))
-                    val scanY = h * (0.16f + phase * 0.74f)
-                    drawRect(Color(0xFFFFE96B).copy(alpha = 0.24f * kotlin.math.sin(phase * Math.PI).toFloat()),
-                        Offset(w * 0.04f, scanY), Size(w * 0.92f, 2.dp.toPx()))
-                    drawRect(accent, Offset(w * 0.04f, h * 0.92f), Size(w * 0.92f, h * 0.06f))
+                    val antennaBottom = 24.dp.toPx()
+                    val bodyTop = antennaBottom
+                    val bodyHeight = h - antennaBottom - 10.dp.toPx()
+                    // Antena TV tabung di luar bodi TV
+                    drawLine(accent, Offset(w * 0.44f, bodyTop), Offset(w * 0.35f, 2.dp.toPx()), 4.dp.toPx())
+                    drawLine(accent, Offset(w * 0.52f, bodyTop), Offset(w * 0.63f, 2.dp.toPx()), 4.dp.toPx())
+                    // Bodi TV tabung kuning (Persona 4 Revival)
+                    drawRoundRect(
+                        color = accent,
+                        topLeft = Offset(0f, bodyTop),
+                        size = Size(w, bodyHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                    )
+                    // Bingkai gelap tipis tepat di sekeliling layar
+                    val screenLeft = 6.dp.toPx()
+                    val screenTop = 28.dp.toPx()
+                    val screenRight = w - 20.dp.toPx()
+                    val screenBottom = h - 14.dp.toPx()
+                    drawRoundRect(
+                        color = Color(0xFF1A1500),
+                        topLeft = Offset(screenLeft, screenTop),
+                        size = Size(screenRight - screenLeft, screenBottom - screenTop),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
+                    )
+                    // Tombol putar & kisi speaker retro di bezel kanan
+                    val dialX = w - 11.dp.toPx()
+                    drawCircle(Color(0xFF1A1500), 4.5.dp.toPx(), Offset(dialX, bodyTop + bodyHeight * 0.25f))
+                    drawCircle(Color(0xFF1A1500), 4.5.dp.toPx(), Offset(dialX, bodyTop + bodyHeight * 0.42f))
+                    for (i in 0..3) {
+                        val slotY = bodyTop + bodyHeight * (0.62f + i * 0.06f)
+                        drawLine(Color(0xFF1A1500), Offset(dialX - 4.dp.toPx(), slotY), Offset(dialX + 4.dp.toPx(), slotY), 2.dp.toPx())
+                    }
+                    // Kaki TV di bawah bodi
+                    val footY = bodyTop + bodyHeight
+                    drawRoundRect(accent, Offset(w * 0.12f, footY), Size(18.dp.toPx(), 8.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                    drawRoundRect(accent, Offset(w * 0.88f - 18.dp.toPx(), footY), Size(18.dp.toPx(), 8.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
                 }
                 ThemeChoice.RED -> {
-                    drawRect(Color(0xFF08080A))
-                    val board = Path().apply {
-                        moveTo(w * 0.035f, h * 0.13f); lineTo(w * 0.97f, h * 0.07f)
-                        lineTo(w * 0.94f, h * 0.91f); lineTo(w * 0.06f, h * 0.96f); close()
+                    // Papan reklame stylish gaya Persona 5 di luar kolom video
+                    val backPlate = Path().apply {
+                        moveTo(w * 0.01f, 6.dp.toPx())
+                        lineTo(w * 0.99f, 0f)
+                        lineTo(w * 0.975f, h - 2.dp.toPx())
+                        lineTo(w * 0.025f, h - 6.dp.toPx())
+                        close()
                     }
-                    drawPath(board, Color(0xFF141116))
-                    drawPath(board, Color(0xFFE3263E), style = Stroke(width = 5.dp.toPx()))
-                    drawLine(Color(0xFFE3263E).copy(alpha = 0.4f), Offset(w * 0.08f, h * 0.18f), Offset(w * 0.32f, h * 0.165f), 2.dp.toPx())
+                    drawPath(backPlate, Color(0xFF110D10))
+                    drawPath(backPlate, Color(0xFFE3263E), style = Stroke(width = 3.5.dp.toPx()))
+                    // Aksen blok merah tajam di sudut papan reklame
+                    val topRibbon = Path().apply {
+                        moveTo(0f, 10.dp.toPx())
+                        lineTo(w * 0.34f, 0f)
+                        lineTo(w * 0.30f, 12.dp.toPx())
+                        lineTo(0f, 18.dp.toPx())
+                        close()
+                    }
+                    drawPath(topRibbon, Color(0xFFE3263E))
+                    val bottomRibbon = Path().apply {
+                        moveTo(w * 0.68f, h - 12.dp.toPx())
+                        lineTo(w, h - 16.dp.toPx())
+                        lineTo(w * 0.98f, h)
+                        lineTo(w * 0.64f, h - 2.dp.toPx())
+                        close()
+                    }
+                    drawPath(bottomRibbon, Color(0xFFE3263E))
+                    // Kilauan dinamis di tepi bawah papan
                     val glintAlpha = kotlin.math.sin(phase * Math.PI).toFloat().coerceAtLeast(0f)
-                    drawLine(Color(0xFFE3263E).copy(alpha = 0.75f * glintAlpha), Offset(w * (0.2f + phase * 0.6f), h * 0.935f), Offset(w * (0.3f + phase * 0.6f), h * 0.93f), 3.dp.toPx())
-                    drawLine(Color(0xFF650B1B), Offset(w * 0.08f, h * 0.88f), Offset(w * 0.9f, h * 0.83f), 2.dp.toPx())
+                    drawLine(
+                        Color.White.copy(alpha = 0.8f * glintAlpha),
+                        Offset(w * (0.12f + phase * 0.55f), h - 4.dp.toPx()),
+                        Offset(w * (0.26f + phase * 0.55f), h - 5.dp.toPx()),
+                        2.5.dp.toPx()
+                    )
                 }
                 ThemeChoice.BLUE -> {
-                    drawRect(Brush.verticalGradient(listOf(Color(0xFF0A4566), Color(0xFF041A30))))
-                    for (i in 0..8) {
-                        val x = (i * 0.137f + phase * 0.19f) % 1f * w
-                        val travel = (phase + i * 0.113f) % 1f
-                        val y = h * (1.05f - travel * 1.18f)
-                        val radius = (4 + i % 4 * 2).dp.toPx()
-                        val edgeFade = (kotlin.math.min(travel, 1f - travel) * 5f).coerceIn(0f, 1f)
-                        drawCircle(Color(0xFF9DEEFF).copy(alpha = 0.55f * edgeFade), radius, Offset(x, y), style = Stroke(width = 1.5.dp.toPx()))
-                        drawCircle(Color.White.copy(alpha = 0.48f * edgeFade), radius * 0.2f, Offset(x - radius * 0.3f, y - radius * 0.3f))
+                    // Latar air laut dalam + gelembung di luar ponsel (Persona 3 Reload)
+                    drawRoundRect(
+                        Brush.verticalGradient(listOf(Color(0xFF0A4566), Color(0xFF041A30))),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(18.dp.toPx())
+                    )
+                    // Bodi ponsel tenggelam yang membungkus kolom video
+                    val phoneLeft = 6.dp.toPx()
+                    val phoneTop = 6.dp.toPx()
+                    val phoneWidth = w - 12.dp.toPx()
+                    val phoneHeight = h - 12.dp.toPx()
+                    drawRoundRect(
+                        Color(0xFF07131D),
+                        Offset(phoneLeft, phoneTop),
+                        Size(phoneWidth, phoneHeight),
+                        androidx.compose.ui.geometry.CornerRadius(22.dp.toPx())
+                    )
+                    drawRoundRect(
+                        Color(0xFF60D8FF),
+                        Offset(phoneLeft, phoneTop),
+                        Size(phoneWidth, phoneHeight),
+                        androidx.compose.ui.geometry.CornerRadius(22.dp.toPx()),
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                    // Speaker atas & garis navigasi bawah ponsel
+                    drawRoundRect(
+                        Color(0xFF60D8FF).copy(alpha = 0.7f),
+                        Offset(w * 0.43f, phoneTop + 5.dp.toPx()),
+                        Size(w * 0.14f, 3.dp.toPx()),
+                        androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+                    )
+                    drawRoundRect(
+                        Color(0xFF60D8FF).copy(alpha = 0.55f),
+                        Offset(w * 0.38f, phoneTop + phoneHeight - 8.dp.toPx()),
+                        Size(w * 0.24f, 3.dp.toPx()),
+                        androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+                    )
+                    // Gelembung air naik di pinggir luar ponsel
+                    for (i in 0..10) {
+                        val sideX = if (i % 2 == 0) w * (0.015f + (i % 3) * 0.01f) else w * (0.985f - (i % 3) * 0.01f)
+                        val travel = (phase + i * 0.095f) % 1f
+                        val y = h * (0.98f - travel * 0.96f)
+                        val radius = (3 + i % 4 * 1.5f).dp.toPx()
+                        val edgeFade = (kotlin.math.min(travel, 1f - travel) * 4f).coerceIn(0f, 1f)
+                        drawCircle(Color(0xFF9DEEFF).copy(alpha = 0.65f * edgeFade), radius, Offset(sideX, y), style = Stroke(width = 1.4.dp.toPx()))
+                        drawCircle(Color.White.copy(alpha = 0.55f * edgeFade), radius * 0.22f, Offset(sideX - radius * 0.28f, y - radius * 0.28f))
                     }
-                    drawRoundRect(Color(0xFF07131D), Offset(w * 0.025f, h * 0.015f), Size(w * 0.95f, h * 0.97f), androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()))
-                    drawRoundRect(Color(0xFF60D8FF), Offset(w * 0.025f, h * 0.015f), Size(w * 0.95f, h * 0.97f), androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()), style = Stroke(width = 4.dp.toPx()))
-                    drawRoundRect(Color(0xFF132B3B), Offset(w * 0.43f, h * 0.025f), Size(w * 0.14f, 4.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
                 }
             }
         }
-        val videoPadding = when (theme) {
-            ThemeChoice.YELLOW -> androidx.compose.foundation.layout.PaddingValues(start = 14.dp, end = 14.dp, top = 40.dp, bottom = 25.dp)
-            ThemeChoice.RED -> androidx.compose.foundation.layout.PaddingValues(start = 17.dp, end = 17.dp, top = 38.dp, bottom = 30.dp)
-            ThemeChoice.BLUE -> androidx.compose.foundation.layout.PaddingValues(start = 13.dp, end = 13.dp, top = 17.dp, bottom = 17.dp)
-        }
-        if (audioMode) {
-            Column(
-                Modifier.fillMaxSize().padding(videoPadding).background(
-                    when (theme) {
-                        ThemeChoice.YELLOW -> Color.White
-                        ThemeChoice.RED -> Color(0xFF171116)
-                        ThemeChoice.BLUE -> Color(0xFF092239)
-                    }
-                ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("♫", color = if (theme == ThemeChoice.YELLOW) Color(0xFF201900) else accent,
-                    style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Black)
-                Text("SEDANG DIPUTAR", color = if (theme == ThemeChoice.YELLOW) Color(0xFF514300) else Color.White,
-                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(outerPadding)
+                .height(204.dp)
+                .background(Color.Black)
+        ) {
+            if (audioMode) {
+                Column(
+                    Modifier.fillMaxSize().background(
+                        when (theme) {
+                            ThemeChoice.YELLOW -> Color.White
+                            ThemeChoice.RED -> Color(0xFF171116)
+                            ThemeChoice.BLUE -> Color(0xFF092239)
+                        }
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("♫", color = if (theme == ThemeChoice.YELLOW) Color(0xFF201900) else accent,
+                        style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Black)
+                    Text("SEDANG DIPUTAR", color = if (theme == ThemeChoice.YELLOW) Color(0xFF514300) else Color.White,
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context -> PlayerView(context).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        player = controller
+                    } },
+                    update = { it.player = controller }
+                )
             }
-        } else {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().padding(videoPadding),
-                factory = { context -> PlayerView(context).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    player = controller
-                } },
-                update = { it.player = controller }
-            )
         }
     }
 }
