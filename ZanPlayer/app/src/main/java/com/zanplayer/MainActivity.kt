@@ -22,6 +22,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -174,6 +178,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
@@ -334,6 +339,26 @@ private fun ZanPlayerHome(
     var navDragOffset by remember { mutableStateOf(Offset.Zero) }
     var themeRadialOpen by remember { mutableStateOf(false) }
     var themeDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var transitionTheme by remember { mutableStateOf<ThemeChoice?>(null) }
+    var transitionKey by remember { mutableStateOf(0) }
+    var pendingSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val transitionProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+
+    LaunchedEffect(transitionKey) {
+        val active = transitionTheme ?: return@LaunchedEffect
+        transitionProgress.snapTo(0f)
+        transitionProgress.animateTo(0.45f, tween(300, easing = LinearEasing))
+        pendingSwitch?.invoke()
+        pendingSwitch = null
+        transitionProgress.animateTo(1f, tween(420, easing = LinearEasing))
+        if (transitionTheme == active) transitionTheme = null
+    }
+
+    fun triggerTransition(targetTheme: ThemeChoice, onSwitch: () -> Unit) {
+        pendingSwitch = onSwitch
+        transitionTheme = targetTheme
+        transitionKey++
+    }
     var scanMessage by remember { mutableStateOf("") }
     var filePendingDelete by remember { mutableStateOf<MediaFile?>(null) }
     var bulkDeletePending by remember { mutableStateOf<List<MediaFile>?>(null) }
@@ -442,8 +467,8 @@ private fun ZanPlayerHome(
           Box(Modifier.fillMaxSize()) {
             AnimatedThemeBackdrop(themeChoice, Modifier.fillMaxSize())
             Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -455,10 +480,10 @@ private fun ZanPlayerHome(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         val density = androidx.compose.ui.platform.LocalDensity.current
-                        val navTargets = listOf(
-                            AppTab.HOME to Offset(with(density) { -110.dp.toPx() }, with(density) { 10.dp.toPx() }),
-                            AppTab.AUDIO to Offset(with(density) { -85.dp.toPx() }, with(density) { 85.dp.toPx() }),
-                            AppTab.VIDEO to Offset(with(density) { -10.dp.toPx() }, with(density) { 110.dp.toPx() })
+                val navTargets = listOf(
+                            AppTab.HOME to Offset(with(density) { -88.dp.toPx() }, 0f),
+                            AppTab.AUDIO to Offset(with(density) { -62.dp.toPx() }, with(density) { 62.dp.toPx() }),
+                            AppTab.VIDEO to Offset(0f, with(density) { 88.dp.toPx() })
                         )
                         val minDragPx = with(density) { 32.dp.toPx() }
                         Text("✣", color = red, style = MaterialTheme.typography.headlineMedium,
@@ -477,9 +502,11 @@ private fun ZanPlayerHome(
                                                         hypot(navDragOffset.x - target.x, navDragOffset.y - target.y)
                                                     }?.first
                                                     if (chosen != null) {
-                                                        activeTab = chosen
-                                                        playlistAddTargetId = null
-                                                        currentFile = null
+                                                        triggerTransition(themeChoice) {
+                                                            activeTab = chosen
+                                                            playlistAddTargetId = null
+                                                            currentFile = null
+                                                        }
                                                     }
                                                 }
                                                 navRadialOpen = false
@@ -502,6 +529,7 @@ private fun ZanPlayerHome(
                         accent = red,
                         seekSeconds = seekSeconds,
                         onSeekSecondsChange = onSeekSecondsChange,
+                        modifier = Modifier.weight(1f),
                         modifier = Modifier.weight(1f),
                         onAddToPlaylist = {
                             pendingUris = listOf(currentFile!!.uri.toString())
@@ -672,9 +700,15 @@ private fun ZanPlayerHome(
                 }
                 if (activeTab == AppTab.HOME && currentFile == null) Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                    BottomTab("BERANDA", activeTab == AppTab.HOME, red) { activeTab = AppTab.HOME; playlistAddTargetId = null }
-                    BottomTab("AUDIO", activeTab == AppTab.AUDIO, red) { activeTab = AppTab.AUDIO; playlistAddTargetId = null }
-                    BottomTab("VIDEO", activeTab == AppTab.VIDEO, red) { activeTab = AppTab.VIDEO; playlistAddTargetId = null }
+                    BottomTab("BERANDA", activeTab == AppTab.HOME, red) {
+                        triggerTransition(themeChoice) { activeTab = AppTab.HOME; playlistAddTargetId = null; currentFile = null }
+                    }
+                    BottomTab("AUDIO", activeTab == AppTab.AUDIO, red) {
+                        triggerTransition(themeChoice) { activeTab = AppTab.AUDIO; playlistAddTargetId = null; currentFile = null }
+                    }
+                    BottomTab("VIDEO", activeTab == AppTab.VIDEO, red) {
+                        triggerTransition(themeChoice) { activeTab = AppTab.VIDEO; playlistAddTargetId = null; currentFile = null }
+                    }
                 }
             }
             if (showAddDialog) {
@@ -795,9 +829,9 @@ private fun ZanPlayerHome(
             ) {
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val themeTargets = listOf(
-                    ThemeChoice.RED to Offset(with(density) { -110.dp.toPx() }, with(density) { -10.dp.toPx() }),
-                    ThemeChoice.YELLOW to Offset(with(density) { -85.dp.toPx() }, with(density) { -85.dp.toPx() }),
-                    ThemeChoice.BLUE to Offset(with(density) { -10.dp.toPx() }, with(density) { -110.dp.toPx() })
+                    ThemeChoice.RED to Offset(with(density) { -88.dp.toPx() }, 0f),
+                    ThemeChoice.YELLOW to Offset(with(density) { -62.dp.toPx() }, with(density) { -62.dp.toPx() }),
+                    ThemeChoice.BLUE to Offset(0f, with(density) { -88.dp.toPx() })
                 )
                 val minDragPx = with(density) { 32.dp.toPx() }
                 Box(
@@ -819,10 +853,12 @@ private fun ZanPlayerHome(
                                                 hypot(themeDragOffset.x - target.x, themeDragOffset.y - target.y)
                                             }?.first
                                             if (chosen != null) {
-                                                themeChoice = chosen
-                                                context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-                                                    .edit().putString("theme", chosen.name).apply()
-                                                onThemeChanged(chosen)
+                                                triggerTransition(chosen) {
+                                                    themeChoice = chosen
+                                                    context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                                                        .edit().putString("theme", chosen.name).apply()
+                                                    onThemeChanged(chosen)
+                                                }
                                             }
                                         }
                                         themeRadialOpen = false
@@ -844,9 +880,9 @@ private fun ZanPlayerHome(
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val minDragPx = with(density) { 32.dp.toPx() }
                 val navItems = listOf(
-                    Triple(AppTab.HOME, "⌂" to "HOME", Offset(with(density) { -110.dp.toPx() }, with(density) { 10.dp.toPx() })),
-                    Triple(AppTab.AUDIO, "♫" to "AUDIO", Offset(with(density) { -85.dp.toPx() }, with(density) { 85.dp.toPx() })),
-                    Triple(AppTab.VIDEO, "▶" to "VIDEO", Offset(with(density) { -10.dp.toPx() }, with(density) { 110.dp.toPx() }))
+                    Triple(AppTab.HOME, "⌂" to "HOME", Offset(with(density) { -88.dp.toPx() }, 0f)),
+                    Triple(AppTab.AUDIO, "♫" to "AUDIO", Offset(with(density) { -62.dp.toPx() }, with(density) { 62.dp.toPx() })),
+                    Triple(AppTab.VIDEO, "▶" to "VIDEO", Offset(0f, with(density) { 88.dp.toPx() }))
                 )
                 val highlighted = if (hypot(navDragOffset.x, navDragOffset.y) >= minDragPx) {
                     navItems.minByOrNull { (_, _, target) ->
@@ -856,7 +892,7 @@ private fun ZanPlayerHome(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 24.dp, end = 24.dp)
+                        .padding(top = 34.dp, end = 34.dp)
                 ) {
                     ThemedRadialMenuOverlay(
                         theme = themeChoice,
@@ -873,9 +909,9 @@ private fun ZanPlayerHome(
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val minDragPx = with(density) { 32.dp.toPx() }
                 val themeItems = listOf(
-                    Triple(ThemeChoice.RED, "M" to "MERAH", Offset(with(density) { -110.dp.toPx() }, with(density) { -10.dp.toPx() })),
-                    Triple(ThemeChoice.YELLOW, "K" to "KUNING", Offset(with(density) { -85.dp.toPx() }, with(density) { -85.dp.toPx() })),
-                    Triple(ThemeChoice.BLUE, "B" to "BIRU", Offset(with(density) { -10.dp.toPx() }, with(density) { -110.dp.toPx() }))
+                    Triple(ThemeChoice.RED, "M" to "MERAH", Offset(with(density) { -88.dp.toPx() }, 0f)),
+                    Triple(ThemeChoice.YELLOW, "K" to "KUNING", Offset(with(density) { -62.dp.toPx() }, with(density) { -62.dp.toPx() })),
+                    Triple(ThemeChoice.BLUE, "B" to "BIRU", Offset(0f, with(density) { -88.dp.toPx() }))
                 )
                 val highlighted = if (hypot(themeDragOffset.x, themeDragOffset.y) >= minDragPx) {
                     themeItems.minByOrNull { (_, _, target) ->
@@ -885,7 +921,7 @@ private fun ZanPlayerHome(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 24.dp, bottom = 68.dp)
+                        .padding(end = 36.dp, bottom = 80.dp)
                 ) {
                     ThemedRadialMenuOverlay(
                         theme = themeChoice,
@@ -898,9 +934,108 @@ private fun ZanPlayerHome(
                     )
                 }
             }
+            transitionTheme?.let { activeTransition ->
+                ThemeTransitionOverlay(activeTransition, transitionProgress.value)
+            }
           }
         }
       }
+    }
+}
+
+@Composable
+private fun ThemeTransitionOverlay(theme: ThemeChoice, progress: Float) {
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        when (theme) {
+            ThemeChoice.RED -> {
+                // Tirai hitam menutup penuh, lalu bercak merah menyebar & membuka ke UI merah
+                val curtainAlpha = when {
+                    progress < 0.35f -> (progress / 0.35f).coerceIn(0f, 1f)
+                    progress < 0.72f -> 1f
+                    else -> (1f - (progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                }
+                drawRect(Color.Black.copy(alpha = curtainAlpha))
+                if (progress >= 0.42f) {
+                    val spread = ((progress - 0.42f) / 0.58f).coerceIn(0f, 1f)
+                    val blotches = listOf(
+                        Offset(w * 0.22f, h * 0.28f),
+                        Offset(w * 0.76f, h * 0.22f),
+                        Offset(w * 0.50f, h * 0.50f),
+                        Offset(w * 0.28f, h * 0.74f),
+                        Offset(w * 0.78f, h * 0.78f),
+                        Offset(w * 0.14f, h * 0.52f),
+                        Offset(w * 0.86f, h * 0.48f)
+                    )
+                    val alpha = if (progress > 0.82f) (1f - (progress - 0.82f) / 0.18f).coerceIn(0f, 1f) else 0.92f
+                    blotches.forEachIndexed { idx, center ->
+                        val r = (w.coerceAtLeast(h) * 0.48f) * spread * (0.7f + (idx % 3) * 0.22f)
+                        drawCircle(Color(0xFFD5182E).copy(alpha = alpha), r, center)
+                    }
+                }
+            }
+            ThemeChoice.YELLOW -> {
+                // TV Static penuh dengan dot warna-warni, lalu menghilang ke hasil
+                val alpha = when {
+                    progress < 0.22f -> (progress / 0.22f).coerceIn(0f, 1f)
+                    progress < 0.75f -> 1f
+                    else -> (1f - (progress - 0.75f) / 0.25f).coerceIn(0f, 1f)
+                }
+                drawRect(Color(0xFF141106).copy(alpha = alpha))
+                val palette = listOf(
+                    Color(0xFFFFE14A), Color(0xFF45D9E8), Color(0xFFFF4F91),
+                    Color(0xFFB06CFF), Color(0xFF6BFF8E), Color.White
+                )
+                val cols = 18
+                val rows = 30
+                val cellW = w / cols
+                val cellH = h / rows
+                val seed = (progress * 100f).toInt()
+                for (r in 0 until rows) {
+                    for (c in 0 until cols) {
+                        val hash = (r * 31 + c * 17 + seed * 13) and 0x7FFFFFFF
+                        if (hash % 3 != 0) {
+                            val color = palette[hash % palette.size].copy(alpha = alpha * 0.9f)
+                            drawRect(color, Offset(c * cellW, r * cellH), Size(cellW * 0.88f, cellH * 0.82f))
+                        }
+                    }
+                }
+            }
+            ThemeChoice.BLUE -> {
+                // 3 gelombang lingkaran biru cepat -> laut dalam dengan gelembung bervariasi -> meluncur keluar
+                val center = Offset(w * 0.5f, h * 0.5f)
+                val maxR = kotlin.math.hypot(w, h) * 0.65f
+                if (progress < 0.45f) {
+                    val wavePhase = progress / 0.45f
+                    drawRect(Color(0xFF041A30).copy(alpha = (wavePhase * 0.9f).coerceIn(0f, 0.9f)))
+                    for (i in 0..2) {
+                        val p = ((wavePhase * 1.4f) - i * 0.2f).coerceIn(0f, 1f)
+                        drawCircle(
+                            Color(0xFF60D8FF).copy(alpha = (1f - p) * 0.85f),
+                            radius = maxR * p,
+                            center = center,
+                            style = Stroke(width = 8.dp.toPx())
+                        )
+                    }
+                } else {
+                    val exit = ((progress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                    val shiftY = -exit * h * 1.05f
+                    drawRect(
+                        Brush.verticalGradient(listOf(Color(0xFF0A4566), Color(0xFF041A30))),
+                        topLeft = Offset(0f, shiftY),
+                        size = Size(w, h)
+                    )
+                    for (i in 0..22) {
+                        val bx = ((i * 73) % 100) / 100f * w
+                        val by = (((i * 47) % 100) / 100f * h) + shiftY - exit * (i % 5) * 35f
+                        val br = (4 + (i % 6) * 5).dp.toPx()
+                        drawCircle(Color(0xFF9DEEFF).copy(alpha = 0.65f * (1f - exit)), br, Offset(bx, by), style = Stroke(width = 2.dp.toPx()))
+                        drawCircle(Color.White.copy(alpha = 0.55f * (1f - exit)), br * 0.22f, Offset(bx - br * 0.28f, by - br * 0.28f))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1007,7 +1142,7 @@ private fun BottomTab(title: String, selected: Boolean, accent: Color, onClick: 
         )
         Spacer(Modifier.height(5.dp))
         Box(
-            Modifier.fillMaxWidth().height(3.dp)
+            Modifier.width(44.dp).height(3.dp)
                 .graphicsLayer { scaleX = progress; alpha = progress }
                 .background(accent, CircleShape)
         )
@@ -1097,7 +1232,10 @@ private fun <T> ThemedRadialMenuOverlay(
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+                modifier = Modifier.offset {
+                    val half = 32.dp.toPx()
+                    IntOffset((offset.x - half).roundToInt(), (offset.y - half).roundToInt())
+                }
             ) {
                 Box(
                     modifier = Modifier
@@ -1487,11 +1625,12 @@ private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, a
             }
         }
 
+        val frameHeight = (LocalConfiguration.current.screenHeightDp * 0.27f).dp.coerceIn(150.dp, 240.dp)
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(outerPadding)
-                .height(204.dp)
+                .height(frameHeight)
                 .background(Color.Black)
         ) {
             if (audioMode) {
