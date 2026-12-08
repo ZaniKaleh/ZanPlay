@@ -32,6 +32,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -320,7 +330,10 @@ private fun ZanPlayerHome(
     var folderUri by remember { mutableStateOf(savedFolder) }
     var media by remember { mutableStateOf(emptyList<MediaFile>()) }
     var isScanning by remember { mutableStateOf(false) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var navRadialOpen by remember { mutableStateOf(false) }
+    var navDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var themeRadialOpen by remember { mutableStateOf(false) }
+    var themeDragOffset by remember { mutableStateOf(Offset.Zero) }
     var scanMessage by remember { mutableStateOf("") }
     var filePendingDelete by remember { mutableStateOf<MediaFile?>(null) }
     var bulkDeletePending by remember { mutableStateOf<List<MediaFile>?>(null) }
@@ -441,8 +454,44 @@ private fun ZanPlayerHome(
                         Text("ZanPlayer", color = red, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
                     }
                     Column(horizontalAlignment = Alignment.End) {
+                        val density = androidx.compose.ui.platform.LocalDensity.current
+                        val navTargets = listOf(
+                            AppTab.HOME to Offset(with(density) { -110.dp.toPx() }, with(density) { 10.dp.toPx() }),
+                            AppTab.AUDIO to Offset(with(density) { -85.dp.toPx() }, with(density) { 85.dp.toPx() }),
+                            AppTab.VIDEO to Offset(with(density) { -10.dp.toPx() }, with(density) { 110.dp.toPx() })
+                        )
+                        val minDragPx = with(density) { 32.dp.toPx() }
                         Text("✣", color = red, style = MaterialTheme.typography.headlineMedium,
-                            modifier = Modifier.clickable { menuExpanded = true }.padding(horizontal = 10.dp))
+                            modifier = Modifier
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        navRadialOpen = true
+                                        navDragOffset = Offset.Zero
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull() ?: break
+                                            if (!change.pressed) {
+                                                if (hypot(navDragOffset.x, navDragOffset.y) >= minDragPx) {
+                                                    val chosen = navTargets.minByOrNull { (_, target) ->
+                                                        hypot(navDragOffset.x - target.x, navDragOffset.y - target.y)
+                                                    }?.first
+                                                    if (chosen != null) {
+                                                        activeTab = chosen
+                                                        playlistAddTargetId = null
+                                                        currentFile = null
+                                                    }
+                                                }
+                                                navRadialOpen = false
+                                                navDragOffset = Offset.Zero
+                                                break
+                                            }
+                                            navDragOffset += change.positionChange()
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp))
                     }
                 }
 
@@ -738,57 +787,116 @@ private fun ZanPlayerHome(
                     }
                 )
             }
-            if (menuExpanded) {
-                Dialog(onDismissRequest = { menuExpanded = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                    Column(
-                        modifier = Modifier.size(330.dp).background(colors.panel, CircleShape)
-                            .border(2.dp, red.copy(alpha = 0.8f), CircleShape).padding(26.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("NAVIGATION", color = red, fontWeight = FontWeight.Black, style = MaterialTheme.typography.labelLarge)
-                        Spacer(Modifier.height(20.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadialMenuOption("⌂", "HOME", red) { activeTab = AppTab.HOME; playlistAddTargetId = null; menuExpanded = false }
-                            RadialMenuOption("♫", "AUDIO", red) { activeTab = AppTab.AUDIO; playlistAddTargetId = null; menuExpanded = false }
-                            RadialMenuOption("▶", "VIDEO", red) { activeTab = AppTab.VIDEO; playlistAddTargetId = null; menuExpanded = false }
-                        }
-                        Spacer(Modifier.height(18.dp))
-                        TextButton(onClick = { menuExpanded = false; showThemeDialog = true }) { Text("PILIH TEMA  ↗", color = red, fontWeight = FontWeight.Bold) }
-                    }
-                }
-            }
-            if (showThemeDialog) {
-                AlertDialog(
-                    onDismissRequest = { showThemeDialog = false },
-                    title = { Text("Pilih tema") },
-                    text = {
-                        Column {
-                            listOf(
-                                ThemeChoice.RED to "Merah dan hitam",
-                                ThemeChoice.YELLOW to "Kuning dan glitch",
-                                ThemeChoice.BLUE to "Biru bawah air"
-                            ).forEach { (choice, label) ->
-                                Row(verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        themeChoice = choice
-                                        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-                                            .edit().putString("theme", choice.name).apply()
-                                        onThemeChanged(choice)
-                                    }) {
-                                    RadioButton(selected = themeChoice == choice, onClick = {
-                                        themeChoice = choice
-                                        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-                                            .edit().putString("theme", choice.name).apply()
-                                        onThemeChanged(choice)
-                                    })
-                                    Text(label, color = choice.colors().accent)
+            // Tombol Tema Press & Drag di pojok kanan bawah
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 58.dp)
+            ) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val themeTargets = listOf(
+                    ThemeChoice.RED to Offset(with(density) { -110.dp.toPx() }, with(density) { -10.dp.toPx() }),
+                    ThemeChoice.YELLOW to Offset(with(density) { -85.dp.toPx() }, with(density) { -85.dp.toPx() }),
+                    ThemeChoice.BLUE to Offset(with(density) { -10.dp.toPx() }, with(density) { -110.dp.toPx() })
+                )
+                val minDragPx = with(density) { 32.dp.toPx() }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(colors.panel.copy(alpha = 0.9f), CircleShape)
+                        .border(1.5.dp, red.copy(alpha = 0.85f), CircleShape)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                themeRadialOpen = true
+                                themeDragOffset = Offset.Zero
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull() ?: break
+                                    if (!change.pressed) {
+                                        if (hypot(themeDragOffset.x, themeDragOffset.y) >= minDragPx) {
+                                            val chosen = themeTargets.minByOrNull { (_, target) ->
+                                                hypot(themeDragOffset.x - target.x, themeDragOffset.y - target.y)
+                                            }?.first
+                                            if (chosen != null) {
+                                                themeChoice = chosen
+                                                context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                                                    .edit().putString("theme", chosen.name).apply()
+                                                onThemeChanged(chosen)
+                                            }
+                                        }
+                                        themeRadialOpen = false
+                                        themeDragOffset = Offset.Zero
+                                        break
+                                    }
+                                    themeDragOffset += change.positionChange()
+                                    change.consume()
                                 }
                             }
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = { showThemeDialog = false }) { Text("Selesai") } }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("◐", color = red, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (navRadialOpen) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val minDragPx = with(density) { 32.dp.toPx() }
+                val navItems = listOf(
+                    Triple(AppTab.HOME, "⌂" to "HOME", Offset(with(density) { -110.dp.toPx() }, with(density) { 10.dp.toPx() })),
+                    Triple(AppTab.AUDIO, "♫" to "AUDIO", Offset(with(density) { -85.dp.toPx() }, with(density) { 85.dp.toPx() })),
+                    Triple(AppTab.VIDEO, "▶" to "VIDEO", Offset(with(density) { -10.dp.toPx() }, with(density) { 110.dp.toPx() }))
                 )
+                val highlighted = if (hypot(navDragOffset.x, navDragOffset.y) >= minDragPx) {
+                    navItems.minByOrNull { (_, _, target) ->
+                        hypot(navDragOffset.x - target.x, navDragOffset.y - target.y)
+                    }?.first
+                } else null
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 24.dp, end = 24.dp)
+                ) {
+                    ThemedRadialMenuOverlay(
+                        theme = themeChoice,
+                        accent = red,
+                        panel = colors.panel,
+                        dragOffset = navDragOffset,
+                        highlighted = highlighted,
+                        items = navItems
+                    )
+                }
+            }
+
+            if (themeRadialOpen) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val minDragPx = with(density) { 32.dp.toPx() }
+                val themeItems = listOf(
+                    Triple(ThemeChoice.RED, "M" to "MERAH", Offset(with(density) { -110.dp.toPx() }, with(density) { -10.dp.toPx() })),
+                    Triple(ThemeChoice.YELLOW, "K" to "KUNING", Offset(with(density) { -85.dp.toPx() }, with(density) { -85.dp.toPx() })),
+                    Triple(ThemeChoice.BLUE, "B" to "BIRU", Offset(with(density) { -10.dp.toPx() }, with(density) { -110.dp.toPx() }))
+                )
+                val highlighted = if (hypot(themeDragOffset.x, themeDragOffset.y) >= minDragPx) {
+                    themeItems.minByOrNull { (_, _, target) ->
+                        hypot(themeDragOffset.x - target.x, themeDragOffset.y - target.y)
+                    }?.first
+                } else null
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 68.dp)
+                ) {
+                    ThemedRadialMenuOverlay(
+                        theme = themeChoice,
+                        accent = red,
+                        panel = colors.panel,
+                        dragOffset = themeDragOffset,
+                        highlighted = highlighted,
+                        items = themeItems,
+                        itemAccent = { it.colors().accent }
+                    )
+                }
             }
           }
         }
@@ -817,7 +925,7 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
         val h = size.height
         when (choice) {
             ThemeChoice.RED -> {
-                drawRect(Brush.linearGradient(listOf(Color(0xFF12090B), Color(0xFF221013), Color(0xFF080808))))
+                drawRect(Brush.linearGradient(listOf(Color(0xFF261216), Color(0xFF38191E), Color(0xFF141113))))
                 for (i in 0..5) {
                     val x = ((phase * w * 1.55f + i * w * 0.31f) % (w * 1.55f)) - w * 0.28f
                     val slash = Path().apply {
@@ -834,7 +942,7 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
                 drawRect(Color.Black.copy(alpha = 0.18f), Offset(0f, h * 0.76f), Size(w, h * 0.24f))
             }
             ThemeChoice.YELLOW -> {
-                drawRect(Brush.verticalGradient(listOf(Color(0xFF28210B), Color(0xFF17140A), Color(0xFF0F0D08))))
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF3C3110), Color(0xFF261F0D), Color(0xFF18140B))))
                 val rainbow = listOf(Color(0xFFFFE14A), Color(0xFFFF8A3D), Color(0xFFFF4F91), Color(0xFFB06CFF), Color(0xFF45D9E8))
                 rainbow.forEachIndexed { index, color ->
                     val stripeX = (w * 0.69f + index * w * 0.055f + phase * w * 1.16f) % (w * 1.16f) - w * 0.12f
@@ -849,7 +957,7 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
                 drawRect(Color(0xFFFFD600).copy(alpha = 0.035f), Offset(0f, h * 0.49f), Size(w, h * 0.012f))
             }
             ThemeChoice.BLUE -> {
-                drawRect(Brush.verticalGradient(listOf(Color(0xFF09243A), Color(0xFF071522), Color(0xFF040D18))))
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF0E3858), Color(0xFF0B243A), Color(0xFF071626))))
                 for (i in 0..17) {
                     val x = ((i * 67f) % 100f) / 100f * w
                     val drift = ((phase + i * 0.071f) % 1f)
@@ -903,6 +1011,113 @@ private fun BottomTab(title: String, selected: Boolean, accent: Color, onClick: 
                 .graphicsLayer { scaleX = progress; alpha = progress }
                 .background(accent, CircleShape)
         )
+    }
+}
+
+@Composable
+private fun <T> ThemedRadialMenuOverlay(
+    theme: ThemeChoice,
+    accent: Color,
+    panel: Color,
+    dragOffset: Offset,
+    highlighted: T?,
+    items: List<Triple<T, Pair<String, String>, Offset>>,
+    itemAccent: (T) -> Color = { accent }
+) {
+    Box {
+        Canvas(Modifier.size(0.dp)) {
+            when (theme) {
+                ThemeChoice.RED -> {
+                    // Persona 5 Calling Card: lingkaran belang merah-hitam berpusat di titik tahan
+                    val rings = listOf(140.dp.toPx(), 112.dp.toPx(), 84.dp.toPx(), 56.dp.toPx(), 28.dp.toPx())
+                    rings.forEachIndexed { idx, r ->
+                        drawCircle(
+                            color = if (idx % 2 == 0) Color(0xFF140A0D).copy(alpha = 0.92f) else Color(0xFFE3263E).copy(alpha = 0.88f),
+                            radius = r,
+                            center = Offset.Zero
+                        )
+                    }
+                    drawCircle(Color.White.copy(alpha = 0.85f), 28.dp.toPx(), Offset.Zero, style = Stroke(width = 2.dp.toPx()))
+                    if (hypot(dragOffset.x, dragOffset.y) > 8f) {
+                        drawLine(Color.White, Offset.Zero, dragOffset, strokeWidth = 3.5.dp.toPx())
+                        drawCircle(Color(0xFFE3263E), 10.dp.toPx(), dragOffset)
+                        drawCircle(Color.White, 10.dp.toPx(), dragOffset, style = Stroke(width = 2.dp.toPx()))
+                    }
+                }
+                ThemeChoice.YELLOW -> {
+                    // Persona 4 Revival: kuning cerah sebagai dasar
+                    val brightYellow = Color(0xFFFFE14A)
+                    drawCircle(brightYellow.copy(alpha = 0.22f), 140.dp.toPx(), Offset.Zero)
+                    drawCircle(brightYellow, 140.dp.toPx(), Offset.Zero, style = Stroke(width = 3.dp.toPx()))
+                    drawCircle(brightYellow.copy(alpha = 0.85f), 22.dp.toPx(), Offset.Zero)
+                    if (hypot(dragOffset.x, dragOffset.y) > 8f) {
+                        val lineColor = if (highlighted != null) Color(0xFF4FC3F7) else brightYellow
+                        drawLine(lineColor, Offset.Zero, dragOffset, strokeWidth = 4.dp.toPx())
+                        drawCircle(lineColor, 9.dp.toPx(), dragOffset)
+                    }
+                }
+                ThemeChoice.BLUE -> {
+                    // Persona 3 Reload: silinder/magazine Revolver biru cerah berpusat di titik tahan
+                    val brightBlue = Color(0xFF38B6FF)
+                    drawCircle(Color(0xFF061B2E).copy(alpha = 0.92f), 142.dp.toPx(), Offset.Zero)
+                    drawCircle(brightBlue, 142.dp.toPx(), Offset.Zero, style = Stroke(width = 3.5.dp.toPx()))
+                    drawCircle(brightBlue.copy(alpha = 0.45f), 64.dp.toPx(), Offset.Zero, style = Stroke(width = 2.dp.toPx()))
+                    drawCircle(brightBlue, 16.dp.toPx(), Offset.Zero)
+                    if (hypot(dragOffset.x, dragOffset.y) > 8f) {
+                        drawLine(Color(0xFF9DEEFF), Offset.Zero, dragOffset, strokeWidth = 3.dp.toPx())
+                        drawCircle(brightBlue, 11.dp.toPx(), dragOffset, style = Stroke(width = 2.5.dp.toPx()))
+                        drawCircle(Color.White, 4.dp.toPx(), dragOffset)
+                    }
+                }
+            }
+        }
+        items.forEach { (key, iconLabel, offset) ->
+            val active = highlighted == key
+            val optAccent = itemAccent(key)
+            val skyBlue = Color(0xFF4FC3F7)
+            val bgColor = when {
+                theme == ThemeChoice.YELLOW && active -> skyBlue
+                theme == ThemeChoice.YELLOW -> Color(0xFFFFE14A).copy(alpha = 0.92f)
+                theme == ThemeChoice.BLUE && active -> Color(0xFF38B6FF)
+                theme == ThemeChoice.BLUE -> Color(0xFF0A2A47)
+                active -> optAccent
+                else -> panel
+            }
+            val borderColor = when {
+                theme == ThemeChoice.YELLOW && active -> Color(0xFF81D4FA)
+                theme == ThemeChoice.BLUE -> Color(0xFF8FE8FF)
+                else -> optAccent
+            }
+            val iconColor = when {
+                theme == ThemeChoice.YELLOW -> Color(0xFF1A1500)
+                theme == ThemeChoice.BLUE && active -> Color(0xFF041424)
+                theme == ThemeChoice.BLUE -> Color(0xFF8FE8FF)
+                active -> Color.Black
+                else -> optAccent
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (active) 64.dp else 54.dp)
+                        .then(
+                            if (theme == ThemeChoice.YELLOW && active) {
+                                Modifier.background(skyBlue.copy(alpha = 0.35f), CircleShape).padding(4.dp)
+                            } else Modifier
+                        )
+                        .background(bgColor, CircleShape)
+                        .border(if (theme == ThemeChoice.BLUE) 3.dp else 2.dp, borderColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(iconLabel.first, color = iconColor,
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                Text(iconLabel.second, color = if (theme == ThemeChoice.YELLOW && active) skyBlue else if (active) optAccent else Color.White,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -1373,7 +1588,10 @@ private fun PlayerScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("‹ Kembali", color = accent, modifier = Modifier.clickable(onClick = onBack).padding(6.dp))
             Text(if (file.kind == MediaKind.VIDEO) "VIDEO" else "AUDIO", color = accent, fontWeight = FontWeight.Bold)
