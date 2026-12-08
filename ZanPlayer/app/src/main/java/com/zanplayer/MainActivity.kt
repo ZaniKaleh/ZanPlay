@@ -1,0 +1,789 @@
+package com.zanplayer
+
+import android.content.Intent
+import android.content.ComponentName
+import android.net.Uri
+import android.os.Bundle
+import android.os.Build
+import android.app.PictureInPictureParams
+import android.media.MediaMetadataRetriever
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalContext
+import androidx.documentfile.provider.DocumentFile
+import androidx.media3.common.MediaItem as PlayerMediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private enum class MediaKind { AUDIO, VIDEO }
+private enum class AppTab { HOME, AUDIO, VIDEO }
+private enum class ThemeChoice { RED, YELLOW, BLUE }
+private val LocalPlayerAccent = staticCompositionLocalOf { Color(0xFFE53935) }
+private val LocalPlayerPanel = staticCompositionLocalOf { Color(0xFF202020) }
+
+private data class ThemeColors(val accent: Color, val background: Color, val panel: Color)
+
+private fun ThemeChoice.colors() = when (this) {
+    ThemeChoice.RED -> ThemeColors(Color(0xFFE53935), Color(0xFF111111), Color(0xFF202020))
+    ThemeChoice.YELLOW -> ThemeColors(Color(0xFFFFD600), Color(0xFF17140A), Color(0xFF29240E))
+    ThemeChoice.BLUE -> ThemeColors(Color(0xFF67D7FF), Color(0xFF071522), Color(0xFF10283A))
+}
+
+private data class MediaFile(
+    val uri: Uri,
+    val name: String,
+    val kind: MediaKind,
+    val extension: String
+)
+
+private data class SavedPlaylist(
+    val id: String,
+    val name: String,
+    val kind: MediaKind,
+    val uris: List<String>
+)
+
+private fun loadPlaylists(context: android.content.Context): List<SavedPlaylist> = runCatching {
+    val raw = context.getSharedPreferences("playlists", android.content.Context.MODE_PRIVATE)
+        .getString("items", "[]") ?: "[]"
+    val array = JSONArray(raw)
+    List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+        SavedPlaylist(
+            id = item.getString("id"),
+            name = item.getString("name"),
+            kind = MediaKind.valueOf(item.getString("kind")),
+            uris = item.getJSONArray("uris").let { uris -> List(uris.length()) { uris.getString(it) } }
+        )
+    }
+}.getOrDefault(emptyList())
+
+private fun savePlaylists(context: android.content.Context, playlists: List<SavedPlaylist>) {
+    val array = JSONArray()
+    playlists.forEach { playlist ->
+        array.put(JSONObject().put("id", playlist.id).put("name", playlist.name)
+            .put("kind", playlist.kind.name).put("uris", JSONArray(playlist.uris)))
+    }
+    context.getSharedPreferences("playlists", android.content.Context.MODE_PRIVATE).edit()
+        .putString("items", array.toString()).apply()
+}
+
+class MainActivity : ComponentActivity() {
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController by mutableStateOf<MediaController?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(this, token).buildAsync()
+        controllerFuture?.addListener({
+            runCatching { controllerFuture?.get() }.getOrNull()?.let { mediaController = it }
+        }, MoreExecutors.directExecutor())
+        setContent {
+            ZanPlayerHome(
+                controller = mediaController,
+                seekSeconds = getSharedPreferences("player", MODE_PRIVATE).getInt("seek_seconds", 10),
+                onSeekSecondsChange = { seconds ->
+                    getSharedPreferences("player", MODE_PRIVATE).edit().putInt("seek_seconds", seconds).apply()
+                },
+                onPlayMedia = { queue, index ->
+                    mediaController?.let { controller ->
+                        val items = queue.map { file ->
+                            PlayerMediaItem.Builder()
+                                .setUri(file.uri)
+                                .setMediaId(file.kind.name)
+                                .setMediaMetadata(MediaMetadata.Builder().setTitle(file.name).build())
+                                .build()
+                        }
+                        controller.setMediaItems(items, index, 0L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                },
+                onFolderSelected = { uri ->
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                },
+                onScanFolder = ::scanFolder,
+                savedFolder = getSharedPreferences("library", MODE_PRIVATE)
+                    .getString("tree_uri", null)?.let(Uri::parse),
+                onRememberFolder = { uri ->
+                    getSharedPreferences("library", MODE_PRIVATE).edit()
+                        .putString("tree_uri", uri.toString()).apply()
+                }
+            )
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val controller = mediaController
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && controller?.isPlaying == true &&
+            controller.currentMediaItem?.mediaId == MediaKind.VIDEO.name) {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+        super.onDestroy()
+    }
+
+    private suspend fun scanFolder(treeUri: Uri): List<MediaFile> = withContext(Dispatchers.IO) {
+        val root = DocumentFile.fromTreeUri(this@MainActivity, treeUri) ?: return@withContext emptyList()
+        val results = mutableListOf<MediaFile>()
+        val pending = ArrayDeque<DocumentFile>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val folder = pending.removeFirst()
+            val children = runCatching { folder.listFiles() }.getOrDefault(emptyArray())
+            for (child in children) {
+                if (child.isDirectory) {
+                    pending.add(child)
+                    continue
+                }
+                val name = child.name ?: continue
+                val extension = name.substringAfterLast('.', "").lowercase()
+                val kind = when (extension) {
+                    "mp3", "wav", "aac", "m4a", "alac", "flac" -> MediaKind.AUDIO
+                    "mp4", "avi", "mov", "mkv" -> MediaKind.VIDEO
+                    else -> null
+                } ?: continue
+                results.add(MediaFile(child.uri, name, kind, extension.uppercase()))
+            }
+        }
+        results.sortedBy { it.name.lowercase() }
+    }
+}
+
+@Composable
+private fun ZanPlayerHome(
+    controller: MediaController?,
+    seekSeconds: Int,
+    onSeekSecondsChange: (Int) -> Unit,
+    onPlayMedia: (List<MediaFile>, Int) -> Unit,
+    onFolderSelected: (Uri) -> Unit,
+    onScanFolder: suspend (Uri) -> List<MediaFile>,
+    savedFolder: Uri?,
+    onRememberFolder: (Uri) -> Unit
+) {
+    val context = LocalContext.current
+    var themeChoice by remember {
+        mutableStateOf(runCatching {
+            ThemeChoice.valueOf(context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                .getString("theme", ThemeChoice.RED.name) ?: ThemeChoice.RED.name)
+        }.getOrDefault(ThemeChoice.RED))
+    }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    val colors = themeChoice.colors()
+    val red = colors.accent
+    val scope = rememberCoroutineScope()
+    var activeTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var folderUri by remember { mutableStateOf(savedFolder) }
+    var media by remember { mutableStateOf(emptyList<MediaFile>()) }
+    var isScanning by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var scanMessage by remember { mutableStateOf("") }
+    var currentFile by remember { mutableStateOf<MediaFile?>(null) }
+    var playlists by remember { mutableStateOf(loadPlaylists(context)) }
+    var playlistView by remember { mutableStateOf(false) }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf(setOf<String>()) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var playlistName by remember { mutableStateOf("") }
+    var pendingUris by remember { mutableStateOf(emptyList<String>()) }
+    val currentKind = if (activeTab == AppTab.VIDEO) MediaKind.VIDEO else MediaKind.AUDIO
+
+    LaunchedEffect(playlists) { savePlaylists(context, playlists) }
+
+    fun addToNewPlaylist(name: String, uris: List<String>) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || uris.isEmpty()) return
+        playlists = playlists + SavedPlaylist(
+            id = java.util.UUID.randomUUID().toString(),
+            name = cleanName,
+            kind = currentKind,
+            uris = uris.distinct()
+        )
+        playlistName = ""
+        selectedUris = emptySet()
+        selectionMode = false
+        showAddDialog = false
+    }
+
+    fun addToPlaylist(playlistId: String, uris: List<String>) {
+        playlists = playlists.map { playlist ->
+            if (playlist.id == playlistId) playlist.copy(uris = (playlist.uris + uris).distinct()) else playlist
+        }
+        selectedUris = emptySet()
+        selectionMode = false
+        showAddDialog = false
+    }
+
+    fun scan(uri: Uri) {
+        scope.launch {
+            isScanning = true
+            scanMessage = ""
+            media = onScanFolder(uri)
+            isScanning = false
+            scanMessage = if (media.isEmpty()) "Tidak ada media yang didukung di folder ini." else "Pemindaian selesai."
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { onFolderSelected(uri) }
+            folderUri = uri
+            onRememberFolder(uri)
+            scan(uri)
+        }
+    }
+
+    LaunchedEffect(savedFolder) {
+        if (folderUri != null) scan(folderUri!!)
+    }
+
+    MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+        primary = colors.accent,
+        background = colors.background,
+        surface = colors.panel,
+        onPrimary = Color.Black,
+        onSurface = Color.White
+    )) {
+      CompositionLocalProvider(LocalPlayerAccent provides colors.accent, LocalPlayerPanel provides colors.panel) {
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.background, contentColor = Color.White) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("ZANPLAYER", color = red, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        AnimatedContent(
+                            targetState = activeTab,
+                            label = "tab-title-transition",
+                            transitionSpec = {
+                                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 5 }) togetherWith
+                                    (fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 6 })
+                            }
+                        ) { tab ->
+                            Text(
+                                when (tab) { AppTab.HOME -> "Media milikmu, caramu."; AppTab.AUDIO -> "Pustaka Audio"; AppTab.VIDEO -> "Pustaka Video" },
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("◉", color = red, style = MaterialTheme.typography.headlineMedium,
+                            modifier = Modifier.clickable { menuExpanded = true }.padding(horizontal = 10.dp))
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(text = { Text("Beranda") }, onClick = { activeTab = AppTab.HOME; menuExpanded = false })
+                            DropdownMenuItem(text = { Text("Audio") }, onClick = { activeTab = AppTab.AUDIO; menuExpanded = false })
+                            DropdownMenuItem(text = { Text("Video") }, onClick = { activeTab = AppTab.VIDEO; menuExpanded = false })
+                            DropdownMenuItem(text = { Text("Tema") }, onClick = { showThemeDialog = true; menuExpanded = false })
+                        }
+                    }
+                }
+
+                if (currentFile != null) {
+                    PlayerScreen(
+                        file = currentFile!!,
+                        controller = controller,
+                        accent = red,
+                        seekSeconds = seekSeconds,
+                        onSeekSecondsChange = onSeekSecondsChange,
+                        modifier = Modifier.weight(1f),
+                        onAddToPlaylist = {
+                            pendingUris = listOf(currentFile!!.uri.toString())
+                            showAddDialog = true
+                        },
+                        onBack = { currentFile = null }
+                    )
+                } else if (activeTab == AppTab.HOME) {
+                    Card(shape = RoundedCornerShape(topStart = 4.dp, topEnd = 28.dp, bottomEnd = 4.dp, bottomStart = 20.dp)) {
+                        Column(Modifier.fillMaxWidth().background(colors.panel).padding(18.dp)) {
+                            Text("PERPUSTAKAAN", color = red, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(if (folderUri == null) "Pilih folder untuk memindai media." else "Folder media tersimpan dan siap dipindai ulang.")
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { folderPicker.launch(folderUri) }) {
+                                Text(if (folderUri == null) "Pilih folder media" else "Ganti folder")
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SummaryCard("AUDIO", "${media.count { it.kind == MediaKind.AUDIO }} file", Modifier.weight(1f)) {
+                            activeTab = AppTab.AUDIO
+                        }
+                        SummaryCard("VIDEO", "${media.count { it.kind == MediaKind.VIDEO }} file", Modifier.weight(1f)) {
+                            activeTab = AppTab.VIDEO
+                        }
+                    }
+                    Text("Putar terakhir", color = red, fontWeight = FontWeight.Bold)
+                    Text("Belum ada media diputar")
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { folderPicker.launch(folderUri) }) { Text("Pilih folder") }
+                        if (folderUri != null) Button(onClick = { scan(folderUri!!) }) { Text("Pindai ulang") }
+                        Button(onClick = { playlistView = !playlistView; selectedPlaylistId = null; selectionMode = false }) {
+                            Text(if (playlistView) "Semua media" else "Playlist")
+                        }
+                    }
+                    if (!playlistView && selectionMode) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${selectedUris.size} dipilih", modifier = Modifier.weight(1f))
+                            TextButton(onClick = { selectedUris = emptySet(); selectionMode = false }) { Text("Batal") }
+                            Button(onClick = {
+                                pendingUris = selectedUris.toList()
+                                showAddDialog = true
+                            }, enabled = selectedUris.isNotEmpty()) { Text("Ke playlist") }
+                        }
+                    } else if (!playlistView && !selectionMode) {
+                        TextButton(onClick = { selectionMode = true }) { Text("Pilih banyak media") }
+                    }
+                    if (!playlistView && isScanning) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(color = red)
+                            Text("Memindai folder…")
+                        }
+                    } else if (!playlistView) {
+                        val shown = media.filter { it.kind == currentKind }
+                        if (shown.isEmpty()) Text("Belum ada media. Pilih folder untuk memindai.")
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(shown, key = { it.uri.toString() }) { item ->
+                                if (selectionMode) {
+                                    SelectableMediaRow(item, selectedUris.contains(item.uri.toString())) {
+                                        selectedUris = if (selectedUris.contains(item.uri.toString())) selectedUris - item.uri.toString()
+                                            else selectedUris + item.uri.toString()
+                                    }
+                                } else MediaRow(item) {
+                                    currentFile = item
+                                    onPlayMedia(shown, shown.indexOf(item))
+                                }
+                            }
+                        }
+                    } else if (selectedPlaylistId == null) {
+                        val matchingPlaylists = playlists.filter { it.kind == currentKind }
+                        if (matchingPlaylists.isEmpty()) Text("Belum ada playlist ${if (currentKind == MediaKind.AUDIO) "audio" else "video"}.")
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(matchingPlaylists, key = { it.id }) { playlist ->
+                                PlaylistRow(playlist, onClick = { selectedPlaylistId = playlist.id }, onDelete = {
+                                    playlists = playlists.filterNot { it.id == playlist.id }
+                                })
+                            }
+                        }
+                    } else {
+                        val playlist = playlists.firstOrNull { it.id == selectedPlaylistId }
+                        val playlistMedia = playlist?.uris.orEmpty().mapNotNull { uri -> media.firstOrNull { it.uri.toString() == uri } }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("‹ Playlist", color = red, modifier = Modifier.clickable { selectedPlaylistId = null }.padding(6.dp))
+                            Text(playlist?.name.orEmpty(), fontWeight = FontWeight.Bold)
+                        }
+                        if (playlistMedia.isEmpty()) Text("File playlist tidak tersedia. Pindai ulang folder sumber.")
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(playlistMedia, key = { it.uri.toString() }) { item ->
+                                MediaRow(item) {
+                                    currentFile = item
+                                    onPlayMedia(playlistMedia, playlistMedia.indexOf(item))
+                                }
+                            }
+                        }
+                    }
+                    if (scanMessage.isNotBlank()) Text(scanMessage, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                }
+
+                if (activeTab == AppTab.HOME) Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                    BottomTab("BERANDA", activeTab == AppTab.HOME, red) { activeTab = AppTab.HOME }
+                    BottomTab("AUDIO", activeTab == AppTab.AUDIO, red) { activeTab = AppTab.AUDIO }
+                    BottomTab("VIDEO", activeTab == AppTab.VIDEO, red) { activeTab = AppTab.VIDEO }
+                }
+            }
+            if (showAddDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAddDialog = false },
+                    title = { Text("Tambahkan ke playlist") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Nama playlist baru") }, singleLine = true)
+                            Text("Playlist ${if (currentKind == MediaKind.AUDIO) "audio" else "video"} yang tersedia:")
+                            val eligible = playlists.filter { it.kind == currentKind }
+                            if (eligible.isEmpty()) Text("Belum ada playlist sejenis.")
+                            eligible.forEach { playlist ->
+                                TextButton(onClick = { addToPlaylist(playlist.id, pendingUris) }) {
+                                    Text("Tambah ke ${playlist.name}")
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { addToNewPlaylist(playlistName, pendingUris) }, enabled = playlistName.isNotBlank()) {
+                            Text("Buat playlist")
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("Batal") } }
+                )
+            }
+            if (showThemeDialog) {
+                AlertDialog(
+                    onDismissRequest = { showThemeDialog = false },
+                    title = { Text("Pilih tema") },
+                    text = {
+                        Column {
+                            listOf(
+                                ThemeChoice.RED to "Merah dan hitam",
+                                ThemeChoice.YELLOW to "Kuning dan glitch",
+                                ThemeChoice.BLUE to "Biru bawah air"
+                            ).forEach { (choice, label) ->
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        themeChoice = choice
+                                        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                                            .edit().putString("theme", choice.name).apply()
+                                    }) {
+                                    RadioButton(selected = themeChoice == choice, onClick = {
+                                        themeChoice = choice
+                                        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                                            .edit().putString("theme", choice.name).apply()
+                                    })
+                                    Text(label, color = choice.colors().accent)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showThemeDialog = false }) { Text("Selesai") } }
+                )
+            }
+        }
+      }
+    }
+}
+
+@Composable
+private fun SummaryCard(title: String, count: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val accent = LocalPlayerAccent.current
+    val panel = LocalPlayerPanel.current
+    Card(modifier = modifier.clickable(onClick = onClick), shape = RoundedCornerShape(topStart = 22.dp, bottomEnd = 22.dp)) {
+        Column(Modifier.fillMaxWidth().background(panel).padding(16.dp)) {
+            Text(title, color = accent, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(count, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun BottomTab(title: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+    Text(title, color = if (selected) accent else Color.White, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        modifier = Modifier.clickable(onClick = onClick).padding(8.dp))
+}
+
+@Composable
+private fun SelectableMediaRow(item: MediaFile, selected: Boolean, onToggle: () -> Unit) {
+    val panel = LocalPlayerPanel.current
+    Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onToggle).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = selected, onCheckedChange = { onToggle() })
+            Column(Modifier.weight(1f).padding(6.dp)) {
+                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.extension, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(playlist: SavedPlaylist, onClick: () -> Unit, onDelete: () -> Unit) {
+    val panel = LocalPlayerPanel.current
+    Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onClick).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(playlist.name, fontWeight = FontWeight.Bold)
+                Text("${playlist.uris.size} media tersimpan", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = onDelete) { Text("Hapus") }
+        }
+    }
+}
+
+@Composable
+@Composable
+private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
+    val accent = LocalPlayerAccent.current
+    val panel = LocalPlayerPanel.current
+    var showInfo by remember(item.uri) { mutableStateOf(false) }
+    Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onClick).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(if (item.kind == MediaKind.AUDIO) "♫" else "▶", color = accent, style = MaterialTheme.typography.headlineSmall)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                Text("${item.extension} • ${if (item.kind == MediaKind.AUDIO) "Audio" else "Video"}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            }
+            Text("⋮", color = Color.LightGray, modifier = Modifier.clickable { showInfo = true }.padding(6.dp))
+        }
+    }
+    if (showInfo) MediaInfoDialog(item = item, onDismiss = { showInfo = false })
+}
+
+@Composable
+private fun MediaInfoDialog(item: MediaFile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val accent = LocalPlayerAccent.current
+    var details by remember(item.uri) { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(item.uri) {
+        details = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, item.uri)
+                    listOf(
+                        "Judul" to MediaMetadataRetriever.METADATA_KEY_TITLE,
+                        "Artis" to MediaMetadataRetriever.METADATA_KEY_ARTIST,
+                        "Album" to MediaMetadataRetriever.METADATA_KEY_ALBUM,
+                        "Tanggal" to MediaMetadataRetriever.METADATA_KEY_DATE,
+                        "Genre" to MediaMetadataRetriever.METADATA_KEY_GENRE,
+                        "Penulis" to MediaMetadataRetriever.METADATA_KEY_AUTHOR,
+                        "Komposer" to MediaMetadataRetriever.METADATA_KEY_COMPOSER,
+                        "Durasi" to MediaMetadataRetriever.METADATA_KEY_DURATION,
+                        "Bitrate" to MediaMetadataRetriever.METADATA_KEY_BITRATE,
+                        "Jenis MIME" to MediaMetadataRetriever.METADATA_KEY_MIMETYPE
+                    ).mapNotNull { (label, key) -> retriever.extractMetadata(key)?.takeIf { it.isNotBlank() }?.let { label to it } }
+                } finally {
+                    retriever.release()
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Informasi media") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(item.name, fontWeight = FontWeight.Bold)
+                if (details == null) Text("Membaca metadata…")
+                else if (details!!.isEmpty()) Text("Tidak ada metadata tambahan yang terbaca.")
+                else details!!.forEach { (label, value) -> Text("$label: $value") }
+                Spacer(Modifier.height(4.dp))
+                Text("Lisensi: tag lisensi standar Android tidak tersedia. Metadata file tidak membuktikan bahwa unduhan resmi.",
+                    color = accent, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } }
+    )
+}
+
+@Composable
+private fun PlayerScreen(
+    file: MediaFile,
+    controller: MediaController?,
+    accent: Color,
+    seekSeconds: Int,
+    onSeekSecondsChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    onAddToPlaylist: () -> Unit,
+    onBack: () -> Unit
+) {
+    var position by remember(controller) { mutableStateOf(0L) }
+    var duration by remember(controller) { mutableStateOf(0L) }
+    var volume by remember(controller) { mutableStateOf(controller?.volume ?: 1f) }
+    var isPlaying by remember(controller) { mutableStateOf(controller?.isPlaying == true) }
+    var muted by remember(controller) { mutableStateOf(controller?.volume == 0f) }
+    var seekMenuExpanded by remember { mutableStateOf(false) }
+    var repeatMode by remember(controller) { mutableStateOf(controller?.repeatMode ?: androidx.media3.common.Player.REPEAT_MODE_OFF) }
+    var shuffleEnabled by remember(controller) { mutableStateOf(controller?.shuffleModeEnabled == true) }
+
+    androidx.compose.runtime.DisposableEffect(controller) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onRepeatModeChanged(mode: Int) { repeatMode = mode }
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { shuffleEnabled = shuffleModeEnabled }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                duration = controller?.duration?.coerceAtLeast(0L) ?: 0L
+            }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
+    androidx.compose.runtime.LaunchedEffect(controller) {
+        while (true) {
+            position = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            duration = controller?.duration?.coerceAtLeast(0L) ?: 0L
+            isPlaying = controller?.isPlaying == true
+            repeatMode = controller?.repeatMode ?: androidx.media3.common.Player.REPEAT_MODE_OFF
+            shuffleEnabled = controller?.shuffleModeEnabled == true
+            delay(500)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("‹ Kembali", color = accent, modifier = Modifier.clickable(onClick = onBack).padding(6.dp))
+            Text(if (file.kind == MediaKind.VIDEO) "VIDEO" else "AUDIO", color = accent, fontWeight = FontWeight.Bold)
+        }
+        if (file.kind == MediaKind.VIDEO) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().height(230.dp),
+                factory = { context -> PlayerView(context).apply { useController = false; player = controller } },
+                update = { it.player = controller }
+            )
+        } else {
+            val panel = LocalPlayerPanel.current
+            Card(shape = RoundedCornerShape(topStart = 26.dp, bottomEnd = 26.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().height(230.dp).background(panel),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("♫", color = accent, style = MaterialTheme.typography.displayLarge)
+                    Text("SEDANG DIPUTAR", color = Color.LightGray, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Text(file.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("${file.extension} • ${if (file.kind == MediaKind.AUDIO) "Audio" else "Video"}", color = Color.LightGray)
+        Text("＋ Tambahkan ke playlist", color = accent, modifier = Modifier.clickable(onClick = onAddToPlaylist).padding(vertical = 4.dp))
+        Slider(
+            value = if (duration > 0L) position.coerceIn(0L, duration).toFloat() / duration else 0f,
+            onValueChange = { fraction -> if (duration > 0L) controller?.seekTo((duration * fraction).toLong()) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatTime(position))
+            Text(formatTime(duration))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { controller?.seekToPreviousMediaItem() }, enabled = controller?.hasPreviousMediaItem() == true) { Text("|◀") }
+            Button(onClick = { controller?.seekTo((controller?.currentPosition ?: 0L).minus(seekSeconds * 1000L).coerceAtLeast(0L)) }) { Text("↶${seekSeconds}s") }
+            Button(onClick = { if (isPlaying) controller?.pause() else controller?.play() }) { Text(if (isPlaying) "Ⅱ" else "▶") }
+            Button(onClick = {
+                val target = ((controller?.currentPosition ?: 0L) + seekSeconds * 1000L).let { if (duration > 0L) it.coerceAtMost(duration) else it }
+                controller?.seekTo(target)
+            }) { Text("${seekSeconds}s↷") }
+            Button(onClick = { controller?.seekToNextMediaItem() }, enabled = controller?.hasNextMediaItem() == true) { Text("▶|") }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Lompat: ${seekSeconds}s ▾", color = accent, modifier = Modifier.clickable { seekMenuExpanded = true }.padding(6.dp))
+            DropdownMenu(expanded = seekMenuExpanded, onDismissRequest = { seekMenuExpanded = false }) {
+                listOf(5, 10, 15, 20).forEach { seconds ->
+                    DropdownMenuItem(text = { Text("$seconds detik") }, onClick = { onSeekSecondsChange(seconds); seekMenuExpanded = false })
+                }
+            }
+            Text(
+                when (repeatMode) {
+                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "Ulangi: Satu"
+                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "Ulangi: Playlist"
+                    else -> "Ulangi: Mati"
+                },
+                color = accent,
+                modifier = Modifier.clickable {
+                    val next = when (repeatMode) {
+                        androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ONE
+                        androidx.media3.common.Player.REPEAT_MODE_ONE -> androidx.media3.common.Player.REPEAT_MODE_ALL
+                        else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+                    }
+                    controller?.repeatMode = next
+                }.padding(6.dp)
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (shuffleEnabled) "Acak: Aktif" else "Acak: Mati", color = accent,
+                modifier = Modifier.clickable { controller?.shuffleModeEnabled = !(controller?.shuffleModeEnabled ?: false) }.padding(6.dp))
+            Text(if (muted) "🔇 Mute" else "🔊 Volume", color = Color.LightGray,
+                modifier = Modifier.clickable {
+                    muted = !muted
+                    controller?.volume = if (muted) 0f else volume.coerceAtLeast(0.1f)
+                    if (!muted) volume = volume.coerceAtLeast(0.1f)
+                }.padding(6.dp))
+        }
+        Slider(value = volume, onValueChange = { volume = it; muted = false; controller?.volume = it }, valueRange = 0f..1f)
+        if (controller == null) Text("Menghubungkan pemutar…", color = Color.LightGray)
+    }
+}
+
+private fun formatTime(milliseconds: Long): String {
+    val seconds = (milliseconds / 1000L).coerceAtLeast(0L)
+    return "%d:%02d".format(seconds / 60L, seconds % 60L)
+}
