@@ -160,9 +160,15 @@ class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController by mutableStateOf<MediaController?>(null)
     private var currentSeekSeconds by mutableStateOf(10)
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
         currentSeekSeconds = getSharedPreferences("player", MODE_PRIVATE).getInt("seek_seconds", 10)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
@@ -1135,14 +1141,14 @@ private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, a
             when (theme) {
                 ThemeChoice.YELLOW -> {
                     drawRect(Color(0xFF050505))
-                    drawLine(accent, Offset(w * 0.455f, h * 0.405f), Offset(w * 0.36f, h * 0.06f), 5.dp.toPx())
-                    drawLine(accent, Offset(w * 0.49f, h * 0.405f), Offset(w * 0.69f, h * 0.045f), 5.dp.toPx())
-                    drawRect(accent, Offset(w * 0.03f, h * 0.405f), Size(w * 0.94f, h * 0.47f))
-                    drawRect(Color.White, Offset(w * 0.039f, h * 0.425f), Size(w * 0.922f, h * 0.425f))
-                    val scanY = h * (0.425f + phase * 0.425f)
+                    drawLine(accent, Offset(w * 0.455f, h * 0.14f), Offset(w * 0.37f, h * 0.02f), 4.dp.toPx())
+                    drawLine(accent, Offset(w * 0.545f, h * 0.14f), Offset(w * 0.65f, h * 0.015f), 4.dp.toPx())
+                    drawRect(accent, Offset(w * 0.025f, h * 0.14f), Size(w * 0.95f, h * 0.78f))
+                    drawRect(Color(0xFF0E0E0E), Offset(w * 0.038f, h * 0.16f), Size(w * 0.924f, h * 0.74f))
+                    val scanY = h * (0.16f + phase * 0.74f)
                     drawRect(Color(0xFFFFE96B).copy(alpha = 0.24f * kotlin.math.sin(phase * Math.PI).toFloat()),
                         Offset(w * 0.04f, scanY), Size(w * 0.92f, 2.dp.toPx()))
-                    drawRect(accent, Offset(w * 0.04f, h * 0.875f), Size(w * 0.92f, h * 0.105f))
+                    drawRect(accent, Offset(w * 0.04f, h * 0.92f), Size(w * 0.92f, h * 0.06f))
                 }
                 ThemeChoice.RED -> {
                     drawRect(Color(0xFF08080A))
@@ -1175,7 +1181,7 @@ private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, a
             }
         }
         val videoPadding = when (theme) {
-            ThemeChoice.YELLOW -> androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 102.dp, bottom = 36.dp)
+            ThemeChoice.YELLOW -> androidx.compose.foundation.layout.PaddingValues(start = 14.dp, end = 14.dp, top = 40.dp, bottom = 25.dp)
             ThemeChoice.RED -> androidx.compose.foundation.layout.PaddingValues(start = 17.dp, end = 17.dp, top = 38.dp, bottom = 30.dp)
             ThemeChoice.BLUE -> androidx.compose.foundation.layout.PaddingValues(start = 13.dp, end = 13.dp, top = 17.dp, bottom = 17.dp)
         }
