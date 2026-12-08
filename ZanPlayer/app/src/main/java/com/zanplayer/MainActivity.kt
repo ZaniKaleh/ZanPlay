@@ -1092,18 +1092,42 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
             }
             ThemeChoice.BLUE -> {
                 drawRect(Brush.verticalGradient(listOf(Color(0xFF0E3858), Color(0xFF0B243A), Color(0xFF071626))))
-                for (i in 0..17) {
-                    val x = ((i * 67f) % 100f) / 100f * w
-                    val drift = ((phase + i * 0.071f) % 1f)
-                    val y = h - drift * (h + 80f)
-                    val radius = 5f + (i % 5) * 2.4f
-                    val alpha = 0.12f + (i % 4) * 0.035f
-                    drawCircle(Color(0xFF8FE8FF).copy(alpha = alpha), radius, Offset(x, y), style = Stroke(width = 1.5f))
-                    drawCircle(Color.White.copy(alpha = alpha * 0.72f), radius * 0.22f, Offset(x - radius * 0.32f, y - radius * 0.34f))
+                fun drawBubble(bx: Float, by: Float, r: Float, a: Float) {
+                    drawCircle(Color(0xFF8FE8FF).copy(alpha = a), r, Offset(bx, by), style = Stroke(width = 1.6.dp.toPx()))
+                    drawCircle(Color.White.copy(alpha = a * 0.78f), r * 0.22f, Offset(bx - r * 0.32f, by - r * 0.34f))
+                }
+                // Gelembung besar tunggal dengan goyangan halus
+                for (i in 0..7) {
+                    val drift = (phase + i * 0.125f) % 1f
+                    val sway = kotlin.math.sin((phase * 2f * Math.PI + i * 1.3).toFloat()) * 14.dp.toPx()
+                    val x = (((i * 83 + 19) % 92 + 4) / 100f) * w + sway
+                    val y = h * (1.08f - drift * 1.18f)
+                    val r = (10 + (i % 4) * 3).dp.toPx()
+                    drawBubble(x, y, r, 0.22f + (i % 3) * 0.06f)
+                }
+                // Kelompok gelembung gabung 2 & 3
+                for (i in 0..5) {
+                    val drift = (phase * 1.15f + i * 0.167f) % 1f
+                    val cx = (((i * 61 + 11) % 86 + 7) / 100f) * w
+                    val cy = h * (1.06f - drift * 1.16f)
+                    val mainR = (8 + (i % 3) * 2.5f).dp.toPx()
+                    drawBubble(cx, cy, mainR, 0.26f)
+                    drawBubble(cx + mainR * 0.85f, cy - mainR * 0.55f, mainR * 0.62f, 0.24f)
+                    if (i % 2 == 0) {
+                        drawBubble(cx - mainR * 0.75f, cy + mainR * 0.65f, mainR * 0.48f, 0.22f)
+                    }
+                }
+                // Banyak gelembung kecil-kecil menyebar
+                for (i in 0..23) {
+                    val drift = (phase * 1.35f + i * 0.043f) % 1f
+                    val x = (((i * 47 + 7) % 96 + 2) / 100f) * w
+                    val y = h * (1.04f - drift * 1.12f)
+                    val r = (2.2f + (i % 4) * 0.9f).dp.toPx()
+                    drawBubble(x, y, r, 0.16f + (i % 3) * 0.05f)
                 }
                 val current = (phase * (2f * Math.PI.toFloat()))
                 val wave = kotlin.math.sin(current) * h * 0.025f
-                drawRect(Color(0xFF42C8F5).copy(alpha = 0.035f), Offset(0f, h * 0.68f + wave), Size(w, h * 0.16f))
+                drawRect(Color(0xFF42C8F5).copy(alpha = 0.045f), Offset(0f, h * 0.68f + wave), Size(w, h * 0.16f))
             }
         }
     }
