@@ -16,8 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -66,12 +68,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.platform.LocalContext
 import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem as PlayerMediaItem
@@ -159,17 +172,33 @@ class MainActivity : ComponentActivity() {
             ZanPlayerHome(
                 controller = mediaController,
                 seekSeconds = currentSeekSeconds,
+                onThemeChanged = { theme ->
+                    val artwork = createThemeNotificationArtwork(theme.name)
+                    mediaController?.let { player ->
+                        for (index in 0 until player.mediaItemCount) {
+                            val oldItem = player.getMediaItemAt(index)
+                            val themedMetadata = oldItem.mediaMetadata.buildUpon()
+                                .setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                                .build()
+                            player.replaceMediaItem(index, oldItem.buildUpon().setMediaMetadata(themedMetadata).build())
+                        }
+                    }
+                },
                 onSeekSecondsChange = { seconds ->
                     currentSeekSeconds = seconds
                     getSharedPreferences("player", MODE_PRIVATE).edit().putInt("seek_seconds", seconds).apply()
                 },
                 onPlayMedia = { queue, index ->
                     mediaController?.let { controller ->
+                        val selectedTheme = getSharedPreferences("settings", MODE_PRIVATE)
+                            .getString("theme", ThemeChoice.RED.name) ?: ThemeChoice.RED.name
+                        val artwork = createThemeNotificationArtwork(selectedTheme)
                         val items = queue.map { file ->
                             PlayerMediaItem.Builder()
                                 .setUri(file.uri)
                                 .setMediaId(file.kind.name)
-                                .setMediaMetadata(MediaMetadata.Builder().setTitle(file.name).build())
+                                .setMediaMetadata(MediaMetadata.Builder().setTitle(file.name)
+                                    .setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER).build())
                                 .build()
                         }
                         controller.setMediaItems(items, index, 0L)
@@ -178,8 +207,11 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onFolderSelected = { uri ->
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    runCatching { contentResolver.takePersistableUriPermission(uri, readWrite) }
+                        .getOrElse { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 },
+                onDeleteMedia = ::deleteMediaFile,
                 onScanFolder = ::scanFolder,
                 savedFolder = getSharedPreferences("library", MODE_PRIVATE)
                     .getString("tree_uri", null)?.let(Uri::parse),
@@ -234,15 +266,33 @@ class MainActivity : ComponentActivity() {
         }
         results.sortedBy { it.name.lowercase() }
     }
+
+    private suspend fun deleteMediaFile(file: MediaFile): Boolean {
+        val deleted = withContext(Dispatchers.IO) {
+            runCatching { DocumentFile.fromSingleUri(this@MainActivity, file.uri)?.delete() == true }
+                .getOrDefault(false)
+        }
+        if (deleted) {
+            mediaController?.let { player ->
+                for (index in player.mediaItemCount - 1 downTo 0) {
+                    val uri = player.getMediaItemAt(index).localConfiguration?.uri
+                    if (uri == file.uri) player.removeMediaItem(index)
+                }
+            }
+        }
+        return deleted
+    }
 }
 
 @Composable
 private fun ZanPlayerHome(
     controller: MediaController?,
     seekSeconds: Int,
+    onThemeChanged: (ThemeChoice) -> Unit,
     onSeekSecondsChange: (Int) -> Unit,
     onPlayMedia: (List<MediaFile>, Int) -> Unit,
     onFolderSelected: (Uri) -> Unit,
+    onDeleteMedia: suspend (MediaFile) -> Boolean,
     onScanFolder: suspend (Uri) -> List<MediaFile>,
     savedFolder: Uri?,
     onRememberFolder: (Uri) -> Unit
@@ -264,6 +314,9 @@ private fun ZanPlayerHome(
     var isScanning by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("") }
+    var filePendingDelete by remember { mutableStateOf<MediaFile?>(null) }
+    var bulkDeletePending by remember { mutableStateOf<List<MediaFile>?>(null) }
+    var deleteInProgress by remember { mutableStateOf(false) }
     var currentFile by remember { mutableStateOf<MediaFile?>(null) }
     var nowPlaying by remember { mutableStateOf<MediaFile?>(null) }
     var isPlaybackActive by remember { mutableStateOf(controller?.isPlaying == true) }
@@ -365,6 +418,8 @@ private fun ZanPlayerHome(
           LocalThemeChoice provides themeChoice
       ) {
         Surface(modifier = Modifier.fillMaxSize(), color = colors.background, contentColor = Color.White) {
+          Box(Modifier.fillMaxSize()) {
+            AnimatedThemeBackdrop(themeChoice, Modifier.fillMaxSize())
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -454,6 +509,12 @@ private fun ZanPlayerHome(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("${selectedUris.size} dipilih", modifier = Modifier.weight(1f))
                             TextButton(onClick = { selectedUris = emptySet(); selectionMode = false; playlistAddTargetId = null }) { Text("Batal") }
+                            TextButton(
+                                enabled = selectedUris.isNotEmpty(),
+                                onClick = {
+                                    bulkDeletePending = media.filter { it.kind == currentKind && it.uri.toString() in selectedUris }
+                                }
+                            ) { Text("Hapus (${selectedUris.size})", color = Color(0xFFE53935)) }
                             Button(onClick = {
                                 val chosen = selectedUris.toList()
                                 val target = playlistAddTargetId
@@ -490,11 +551,15 @@ private fun ZanPlayerHome(
                                         selectedUris = if (selectedUris.contains(item.uri.toString())) selectedUris - item.uri.toString()
                                             else selectedUris + item.uri.toString()
                                     }
-                                } else MediaRow(item) {
-                                    currentFile = item
-                                    nowPlaying = item
-                                    onPlayMedia(shown, shown.indexOf(item))
-                                }
+                                } else MediaRow(
+                                    item = item,
+                                    onDelete = { filePendingDelete = item },
+                                    onClick = {
+                                        currentFile = item
+                                        nowPlaying = item
+                                        onPlayMedia(shown, shown.indexOf(item))
+                                    }
+                                )
                             }
                         }
                     } else if (selectedPlaylistId == null) {
@@ -531,11 +596,15 @@ private fun ZanPlayerHome(
                             items(playlistMedia, key = { it.uri.toString() }) { item ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.weight(1f)) {
-                                        MediaRow(item) {
-                                            currentFile = item
-                                            nowPlaying = item
-                                            onPlayMedia(playlistMedia, playlistMedia.indexOf(item))
-                                        }
+                                        MediaRow(
+                                            item = item,
+                                            onDelete = { filePendingDelete = item },
+                                            onClick = {
+                                                currentFile = item
+                                                nowPlaying = item
+                                                onPlayMedia(playlistMedia, playlistMedia.indexOf(item))
+                                            }
+                                        )
                                     }
                                     TextButton(onClick = {
                                         playlists = playlists.map { saved ->
@@ -592,6 +661,89 @@ private fun ZanPlayerHome(
                     dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("Batal") } }
                 )
             }
+            filePendingDelete?.let { file ->
+                AlertDialog(
+                    onDismissRequest = { if (!deleteInProgress) filePendingDelete = null },
+                    title = { Text("Hapus file dari perangkat?") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(file.name, fontWeight = FontWeight.Bold)
+                            Text("File akan dihapus dari penyimpanan dan otomatis dikeluarkan dari semua playlist ZanPlayer.")
+                            if (deleteInProgress) Text("Menghapus file…", color = red)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = !deleteInProgress, onClick = {
+                            deleteInProgress = true
+                            scope.launch {
+                                val deleted = runCatching { onDeleteMedia(file) }.getOrDefault(false)
+                                deleteInProgress = false
+                                filePendingDelete = null
+                                if (deleted) {
+                                    val uri = file.uri.toString()
+                                    media = media.filterNot { it.uri == file.uri }
+                                    selectedUris = selectedUris - uri
+                                    playlists = playlists.map { saved -> saved.copy(uris = saved.uris.filterNot { it == uri }) }
+                                    if (currentFile?.uri == file.uri) currentFile = null
+                                    if (nowPlaying?.uri == file.uri) nowPlaying = null
+                                    scanMessage = "${file.name} berhasil dihapus dan dikeluarkan dari playlist."
+                                } else {
+                                    scanMessage = "File gagal dihapus. Pilih ulang folder media agar ZanPlayer mendapat akses tulis."
+                                }
+                            }
+                        }) { Text(if (deleteInProgress) "Menghapus…" else "Hapus permanen", color = Color(0xFFE53935)) }
+                    },
+                    dismissButton = {
+                        TextButton(enabled = !deleteInProgress, onClick = { filePendingDelete = null }) { Text("Batal") }
+                    }
+                )
+            }
+            bulkDeletePending?.let { files ->
+                AlertDialog(
+                    onDismissRequest = { if (!deleteInProgress) bulkDeletePending = null },
+                    title = { Text("Hapus ${files.size} file dari perangkat?") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("File yang dipilih akan dihapus dari penyimpanan dan dikeluarkan dari semua playlist ZanPlayer.")
+                            files.take(5).forEach { Text("• ${it.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            if (files.size > 5) Text("dan ${files.size - 5} file lainnya")
+                            if (deleteInProgress) Text("Menghapus file satu per satu…", color = red)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = !deleteInProgress, onClick = {
+                            deleteInProgress = true
+                            scope.launch {
+                                val deletedFiles = mutableListOf<MediaFile>()
+                                files.forEach { file ->
+                                    if (runCatching { onDeleteMedia(file) }.getOrDefault(false)) deletedFiles.add(file)
+                                }
+                                val deletedUris = deletedFiles.map { it.uri.toString() }.toSet()
+                                if (deletedUris.isNotEmpty()) {
+                                    media = media.filterNot { it.uri.toString() in deletedUris }
+                                    playlists = playlists.map { saved -> saved.copy(uris = saved.uris.filterNot { it in deletedUris }) }
+                                    selectedUris = selectedUris - deletedUris
+                                    if (currentFile?.uri?.toString()?.let { it in deletedUris } == true) currentFile = null
+                                    if (nowPlaying?.uri?.toString()?.let { it in deletedUris } == true) nowPlaying = null
+                                }
+                                deleteInProgress = false
+                                bulkDeletePending = null
+                                if (deletedFiles.size == files.size) {
+                                    selectionMode = false
+                                    selectedUris = emptySet()
+                                    playlistAddTargetId = null
+                                    scanMessage = "${deletedFiles.size} file berhasil dihapus dari penyimpanan dan playlist."
+                                } else {
+                                    scanMessage = "${deletedFiles.size} dari ${files.size} file terhapus. File yang gagal tetap dipertahankan di daftar."
+                                }
+                            }
+                        }) { Text(if (deleteInProgress) "Menghapus…" else "Hapus permanen", color = Color(0xFFE53935)) }
+                    },
+                    dismissButton = {
+                        TextButton(enabled = !deleteInProgress, onClick = { bulkDeletePending = null }) { Text("Batal") }
+                    }
+                )
+            }
             if (menuExpanded) {
                 Dialog(onDismissRequest = { menuExpanded = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                     Column(
@@ -628,11 +780,13 @@ private fun ZanPlayerHome(
                                         themeChoice = choice
                                         context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
                                             .edit().putString("theme", choice.name).apply()
+                                        onThemeChanged(choice)
                                     }) {
                                     RadioButton(selected = themeChoice == choice, onClick = {
                                         themeChoice = choice
                                         context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
                                             .edit().putString("theme", choice.name).apply()
+                                        onThemeChanged(choice)
                                     })
                                     Text(label, color = choice.colors().accent)
                                 }
@@ -642,8 +796,78 @@ private fun ZanPlayerHome(
                     confirmButton = { TextButton(onClick = { showThemeDialog = false }) { Text("Selesai") } }
                 )
             }
+          }
         }
       }
+    }
+}
+
+@Composable
+private fun AnimatedThemeBackdrop(choice: ThemeChoice, modifier: Modifier = Modifier) {
+    Crossfade(targetState = choice, modifier = modifier, animationSpec = tween(750), label = "theme-transition") { activeTheme ->
+        AnimatedThemeCanvas(activeTheme)
+    }
+}
+
+@Composable
+private fun AnimatedThemeCanvas(choice: ThemeChoice) {
+    val motion = rememberInfiniteTransition(label = "${choice.name.lowercase()}-motion")
+    val phase by motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        label = "${choice.name.lowercase()}-phase"
+    )
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        when (choice) {
+            ThemeChoice.RED -> {
+                drawRect(Brush.linearGradient(listOf(Color(0xFF12090B), Color(0xFF221013), Color(0xFF080808))))
+                for (i in 0..5) {
+                    val x = ((phase * w * 1.4f + i * w * 0.31f) % (w * 1.55f)) - w * 0.28f
+                    val slash = Path().apply {
+                        moveTo(x, 0f)
+                        lineTo(x + w * 0.09f, 0f)
+                        lineTo(x - w * 0.22f, h)
+                        lineTo(x - w * 0.34f, h)
+                        close()
+                    }
+                    drawPath(slash, Color(0xFFE53935).copy(alpha = if (i % 2 == 0) 0.075f else 0.035f))
+                }
+                val scanY = (phase * h * 1.35f) % h
+                drawRect(Color(0xFFFF334B).copy(alpha = 0.08f), Offset(0f, scanY), Size(w, h * 0.012f))
+                drawRect(Color.Black.copy(alpha = 0.18f), Offset(0f, h * 0.76f), Size(w, h * 0.24f))
+            }
+            ThemeChoice.YELLOW -> {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF28210B), Color(0xFF17140A), Color(0xFF0F0D08))))
+                val rainbow = listOf(Color(0xFFFFE14A), Color(0xFFFF8A3D), Color(0xFFFF4F91), Color(0xFFB06CFF), Color(0xFF45D9E8))
+                rainbow.forEachIndexed { index, color ->
+                    val stripeX = (w * 0.69f + index * w * 0.055f + phase * w * 0.12f) % (w * 1.16f) - w * 0.12f
+                    drawRect(color.copy(alpha = 0.055f), Offset(stripeX, h * 0.08f), Size(w * 0.035f, h * 0.8f))
+                }
+                for (i in 0..7) {
+                    val glitchY = ((phase * h * 1.7f + i * h * 0.17f) % h)
+                    val barWidth = w * (0.22f + (i % 3) * 0.16f)
+                    val startX = ((i * 97f + phase * w * 0.42f) % w)
+                    drawRect(Color(0xFFFFD600).copy(alpha = if (i % 3 == 0) 0.085f else 0.035f), Offset(startX, glitchY), Size(barWidth.coerceAtMost(w - startX), h * 0.006f))
+                }
+                drawRect(Color(0xFFFFD600).copy(alpha = 0.035f), Offset(0f, h * 0.49f), Size(w, h * 0.012f))
+            }
+            ThemeChoice.BLUE -> {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF09243A), Color(0xFF071522), Color(0xFF040D18))))
+                for (i in 0..17) {
+                    val x = ((i * 67f) % 100f) / 100f * w
+                    val drift = ((phase + i * 0.071f) % 1f)
+                    val y = h - drift * (h + 80f)
+                    val radius = 5f + (i % 5) * 2.4f
+                    val alpha = 0.12f + (i % 4) * 0.035f
+                    drawCircle(Color(0xFF8FE8FF).copy(alpha = alpha), radius, Offset(x, y), style = Stroke(width = 1.5f))
+                    drawCircle(Color.White.copy(alpha = alpha * 0.72f), radius * 0.22f, Offset(x - radius * 0.32f, y - radius * 0.34f))
+                }
+                drawRect(Color(0xFF42C8F5).copy(alpha = 0.035f), Offset(0f, h * 0.68f + phase * h * 0.04f), Size(w, h * 0.16f))
+            }
+        }
     }
 }
 
@@ -662,8 +886,28 @@ private fun SummaryCard(title: String, count: String, modifier: Modifier = Modif
 
 @Composable
 private fun BottomTab(title: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
-    Text(title, color = if (selected) accent else Color.White, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-        modifier = Modifier.clickable(onClick = onClick).padding(8.dp))
+    val progress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(320),
+        label = "${title.lowercase()}-tab-indicator"
+    )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            title,
+            color = if (selected) accent else Color.White.copy(alpha = 0.72f),
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            modifier = Modifier.graphicsLayer { scaleX = 0.94f + progress * 0.06f; scaleY = 0.94f + progress * 0.06f }
+        )
+        Spacer(Modifier.height(5.dp))
+        Box(
+            Modifier.fillMaxWidth().height(3.dp)
+                .graphicsLayer { scaleX = progress; alpha = progress }
+                .background(accent, CircleShape)
+        )
+    }
 }
 
 @Composable
@@ -775,10 +1019,11 @@ private fun MediaArtwork(kind: MediaKind) {
 }
 
 @Composable
-private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
+private fun MediaRow(item: MediaFile, onDelete: () -> Unit, onClick: () -> Unit) {
     val accent = LocalPlayerAccent.current
     val panel = LocalPlayerPanel.current
     var showInfo by remember(item.uri) { mutableStateOf(false) }
+    var menuExpanded by remember(item.uri) { mutableStateOf(false) }
     Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onClick).padding(14.dp),
@@ -790,7 +1035,19 @@ private fun MediaRow(item: MediaFile, onClick: () -> Unit) {
                 Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 Text("${item.extension} • ${if (item.kind == MediaKind.AUDIO) "Audio" else "Video"}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
             }
-            Text("⋮", color = Color.LightGray, modifier = Modifier.clickable { showInfo = true }.padding(6.dp))
+            Box {
+                Text("⋮", color = Color.LightGray, modifier = Modifier.clickable { menuExpanded = true }.padding(6.dp))
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Informasi file") }, onClick = {
+                        menuExpanded = false
+                        showInfo = true
+                    })
+                    DropdownMenuItem(text = { Text("Hapus file…", color = Color(0xFFE53935)) }, onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    })
+                }
+            }
         }
     }
     if (showInfo) MediaInfoDialog(item = item, onDismiss = { showInfo = false })
