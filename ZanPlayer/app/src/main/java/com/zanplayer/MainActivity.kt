@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.app.PictureInPictureParams
+import android.content.pm.ActivityInfo
 import android.media.MediaMetadataRetriever
 import android.util.Rational
 import androidx.activity.ComponentActivity
@@ -16,15 +17,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,12 +83,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem as PlayerMediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
@@ -430,21 +431,7 @@ private fun ZanPlayerHome(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("ZANPLAYER", color = red, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        AnimatedContent(
-                            targetState = activeTab,
-                            label = "tab-title-transition",
-                            transitionSpec = {
-                                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 5 }) togetherWith
-                                    (fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 6 })
-                            }
-                        ) { tab ->
-                            Text(
-                                when (tab) { AppTab.HOME -> "Media milikmu, caramu."; AppTab.AUDIO -> "Pustaka Audio"; AppTab.VIDEO -> "Pustaka Video" },
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Text("ZanPlayer", color = red, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("✣", color = red, style = MaterialTheme.typography.headlineMedium,
@@ -825,7 +812,7 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
             ThemeChoice.RED -> {
                 drawRect(Brush.linearGradient(listOf(Color(0xFF12090B), Color(0xFF221013), Color(0xFF080808))))
                 for (i in 0..5) {
-                    val x = ((phase * w * 1.4f + i * w * 0.31f) % (w * 1.55f)) - w * 0.28f
+                    val x = ((phase * w * 1.55f + i * w * 0.31f) % (w * 1.55f)) - w * 0.28f
                     val slash = Path().apply {
                         moveTo(x, 0f)
                         lineTo(x + w * 0.09f, 0f)
@@ -835,21 +822,21 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
                     }
                     drawPath(slash, Color(0xFFE53935).copy(alpha = if (i % 2 == 0) 0.075f else 0.035f))
                 }
-                val scanY = (phase * h * 1.35f) % h
-                drawRect(Color(0xFFFF334B).copy(alpha = 0.08f), Offset(0f, scanY), Size(w, h * 0.012f))
+                val scanY = phase * h
+                drawRect(Color(0xFFFF334B).copy(alpha = 0.08f * kotlin.math.sin(phase * Math.PI).toFloat()), Offset(0f, scanY), Size(w, h * 0.012f))
                 drawRect(Color.Black.copy(alpha = 0.18f), Offset(0f, h * 0.76f), Size(w, h * 0.24f))
             }
             ThemeChoice.YELLOW -> {
                 drawRect(Brush.verticalGradient(listOf(Color(0xFF28210B), Color(0xFF17140A), Color(0xFF0F0D08))))
                 val rainbow = listOf(Color(0xFFFFE14A), Color(0xFFFF8A3D), Color(0xFFFF4F91), Color(0xFFB06CFF), Color(0xFF45D9E8))
                 rainbow.forEachIndexed { index, color ->
-                    val stripeX = (w * 0.69f + index * w * 0.055f + phase * w * 0.12f) % (w * 1.16f) - w * 0.12f
+                    val stripeX = (w * 0.69f + index * w * 0.055f + phase * w * 1.16f) % (w * 1.16f) - w * 0.12f
                     drawRect(color.copy(alpha = 0.055f), Offset(stripeX, h * 0.08f), Size(w * 0.035f, h * 0.8f))
                 }
                 for (i in 0..7) {
-                    val glitchY = ((phase * h * 1.7f + i * h * 0.17f) % h)
+                    val glitchY = ((phase * h + i * h * 0.17f) % h)
                     val barWidth = w * (0.22f + (i % 3) * 0.16f)
-                    val startX = ((i * 97f + phase * w * 0.42f) % w)
+                    val startX = ((i * 97f + phase * w) % w)
                     drawRect(Color(0xFFFFD600).copy(alpha = if (i % 3 == 0) 0.085f else 0.035f), Offset(startX, glitchY), Size(barWidth.coerceAtMost(w - startX), h * 0.006f))
                 }
                 drawRect(Color(0xFFFFD600).copy(alpha = 0.035f), Offset(0f, h * 0.49f), Size(w, h * 0.012f))
@@ -865,7 +852,9 @@ private fun AnimatedThemeCanvas(choice: ThemeChoice) {
                     drawCircle(Color(0xFF8FE8FF).copy(alpha = alpha), radius, Offset(x, y), style = Stroke(width = 1.5f))
                     drawCircle(Color.White.copy(alpha = alpha * 0.72f), radius * 0.22f, Offset(x - radius * 0.32f, y - radius * 0.34f))
                 }
-                drawRect(Color(0xFF42C8F5).copy(alpha = 0.035f), Offset(0f, h * 0.68f + phase * h * 0.04f), Size(w, h * 0.16f))
+                val current = (phase * (2f * Math.PI.toFloat()))
+                val wave = kotlin.math.sin(current) * h * 0.025f
+                drawRect(Color(0xFF42C8F5).copy(alpha = 0.035f), Offset(0f, h * 0.68f + wave), Size(w, h * 0.16f))
             }
         }
     }
@@ -956,9 +945,19 @@ private fun MiniPlayerCard(
 @Composable
 private fun SelectableMediaRow(item: MediaFile, selected: Boolean, onToggle: () -> Unit) {
     val panel = LocalPlayerPanel.current
-    Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
+    val accent = LocalPlayerAccent.current
+    val interaction = remember(item.uri) { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(120), label = "select-row-press")
+    Card(
+        modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+        shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onToggle).padding(8.dp),
+            modifier = Modifier.fillMaxWidth()
+                .background(if (pressed) accent.copy(alpha = 0.17f) else panel)
+                .clickable(interactionSource = interaction, indication = null, onClick = onToggle)
+                .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(checked = selected, onCheckedChange = { onToggle() })
@@ -1022,11 +1021,30 @@ private fun MediaArtwork(kind: MediaKind) {
 private fun MediaRow(item: MediaFile, onDelete: () -> Unit, onClick: () -> Unit) {
     val accent = LocalPlayerAccent.current
     val panel = LocalPlayerPanel.current
+    val interaction = remember(item.uri) { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    var opening by remember(item.uri) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val scale by animateFloatAsState(if (pressed || opening) 0.965f else 1f, tween(140), label = "media-row-press")
     var showInfo by remember(item.uri) { mutableStateOf(false) }
     var menuExpanded by remember(item.uri) { mutableStateOf(false) }
-    Card(shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)) {
+    Card(
+        modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+        shape = RoundedCornerShape(topStart = 18.dp, bottomEnd = 18.dp)
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().background(panel).clickable(onClick = onClick).padding(14.dp),
+            modifier = Modifier.fillMaxWidth()
+                .background(if (pressed || opening) accent.copy(alpha = 0.2f) else panel)
+                .clickable(interactionSource = interaction, indication = null) {
+                    if (!opening) {
+                        opening = true
+                        scope.launch {
+                            delay(110)
+                            onClick()
+                        }
+                    }
+                }
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1101,6 +1119,99 @@ private fun MediaInfoDialog(item: MediaFile, onDismiss: () -> Unit) {
 }
 
 @Composable
+@Composable
+private fun ThemedVideoFrame(controller: MediaController?, theme: ThemeChoice, accent: Color, audioMode: Boolean = false) {
+    val transition = rememberInfiniteTransition(label = "player-frame-${theme.name}")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(7200, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        label = "player-frame-phase"
+    )
+
+    Box(Modifier.fillMaxWidth().height(250.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            when (theme) {
+                ThemeChoice.YELLOW -> {
+                    drawRect(Color(0xFF050505))
+                    drawLine(accent, Offset(w * 0.455f, h * 0.405f), Offset(w * 0.36f, h * 0.06f), 5.dp.toPx())
+                    drawLine(accent, Offset(w * 0.49f, h * 0.405f), Offset(w * 0.69f, h * 0.045f), 5.dp.toPx())
+                    drawRect(accent, Offset(w * 0.03f, h * 0.405f), Size(w * 0.94f, h * 0.47f))
+                    drawRect(Color.White, Offset(w * 0.039f, h * 0.425f), Size(w * 0.922f, h * 0.425f))
+                    val scanY = h * (0.425f + phase * 0.425f)
+                    drawRect(Color(0xFFFFE96B).copy(alpha = 0.24f * kotlin.math.sin(phase * Math.PI).toFloat()),
+                        Offset(w * 0.04f, scanY), Size(w * 0.92f, 2.dp.toPx()))
+                    drawRect(accent, Offset(w * 0.04f, h * 0.875f), Size(w * 0.92f, h * 0.105f))
+                }
+                ThemeChoice.RED -> {
+                    drawRect(Color(0xFF08080A))
+                    val board = Path().apply {
+                        moveTo(w * 0.035f, h * 0.13f); lineTo(w * 0.97f, h * 0.07f)
+                        lineTo(w * 0.94f, h * 0.91f); lineTo(w * 0.06f, h * 0.96f); close()
+                    }
+                    drawPath(board, Color(0xFF141116))
+                    drawPath(board, Color(0xFFE3263E), style = Stroke(width = 5.dp.toPx()))
+                    drawLine(Color(0xFFE3263E).copy(alpha = 0.4f), Offset(w * 0.08f, h * 0.18f), Offset(w * 0.32f, h * 0.165f), 2.dp.toPx())
+                    val glintAlpha = kotlin.math.sin(phase * Math.PI).toFloat().coerceAtLeast(0f)
+                    drawLine(Color(0xFFE3263E).copy(alpha = 0.75f * glintAlpha), Offset(w * (0.2f + phase * 0.6f), h * 0.935f), Offset(w * (0.3f + phase * 0.6f), h * 0.93f), 3.dp.toPx())
+                    drawLine(Color(0xFF650B1B), Offset(w * 0.08f, h * 0.88f), Offset(w * 0.9f, h * 0.83f), 2.dp.toPx())
+                }
+                ThemeChoice.BLUE -> {
+                    drawRect(Brush.verticalGradient(listOf(Color(0xFF0A4566), Color(0xFF041A30))))
+                    for (i in 0..8) {
+                        val x = (i * 0.137f + phase * 0.19f) % 1f * w
+                        val travel = (phase + i * 0.113f) % 1f
+                        val y = h * (1.05f - travel * 1.18f)
+                        val radius = (4 + i % 4 * 2).dp.toPx()
+                        val edgeFade = (kotlin.math.min(travel, 1f - travel) * 5f).coerceIn(0f, 1f)
+                        drawCircle(Color(0xFF9DEEFF).copy(alpha = 0.55f * edgeFade), radius, Offset(x, y), style = Stroke(width = 1.5.dp.toPx()))
+                        drawCircle(Color.White.copy(alpha = 0.48f * edgeFade), radius * 0.2f, Offset(x - radius * 0.3f, y - radius * 0.3f))
+                    }
+                    drawRoundRect(Color(0xFF07131D), Offset(w * 0.025f, h * 0.015f), Size(w * 0.95f, h * 0.97f), androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()))
+                    drawRoundRect(Color(0xFF60D8FF), Offset(w * 0.025f, h * 0.015f), Size(w * 0.95f, h * 0.97f), androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()), style = Stroke(width = 4.dp.toPx()))
+                    drawRoundRect(Color(0xFF132B3B), Offset(w * 0.43f, h * 0.025f), Size(w * 0.14f, 4.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                }
+            }
+        }
+        val videoPadding = when (theme) {
+            ThemeChoice.YELLOW -> androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 102.dp, bottom = 36.dp)
+            ThemeChoice.RED -> androidx.compose.foundation.layout.PaddingValues(start = 17.dp, end = 17.dp, top = 38.dp, bottom = 30.dp)
+            ThemeChoice.BLUE -> androidx.compose.foundation.layout.PaddingValues(start = 13.dp, end = 13.dp, top = 17.dp, bottom = 17.dp)
+        }
+        if (audioMode) {
+            Column(
+                Modifier.fillMaxSize().padding(videoPadding).background(
+                    when (theme) {
+                        ThemeChoice.YELLOW -> Color.White
+                        ThemeChoice.RED -> Color(0xFF171116)
+                        ThemeChoice.BLUE -> Color(0xFF092239)
+                    }
+                ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("♫", color = if (theme == ThemeChoice.YELLOW) Color(0xFF201900) else accent,
+                    style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Black)
+                Text("SEDANG DIPUTAR", color = if (theme == ThemeChoice.YELLOW) Color(0xFF514300) else Color.White,
+                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+            }
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize().padding(videoPadding),
+                factory = { context -> PlayerView(context).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    player = controller
+                } },
+                update = { it.player = controller }
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayerScreen(
     file: MediaFile,
     controller: MediaController?,
@@ -1111,6 +1222,8 @@ private fun PlayerScreen(
     onAddToPlaylist: () -> Unit,
     onBack: () -> Unit
 ) {
+    var fullscreen by rememberSaveable(file.uri) { mutableStateOf(false) }
+    val activity = LocalContext.current as? ComponentActivity
     var position by remember(controller) { mutableStateOf(0L) }
     var duration by remember(controller) { mutableStateOf(0L) }
     var volume by remember(controller) { mutableStateOf(controller?.volume ?: 1f) }
@@ -1119,6 +1232,23 @@ private fun PlayerScreen(
     var seekMenuExpanded by remember { mutableStateOf(false) }
     var repeatMode by remember(controller) { mutableStateOf(controller?.repeatMode ?: androidx.media3.common.Player.REPEAT_MODE_OFF) }
     var shuffleEnabled by remember(controller) { mutableStateOf(controller?.shuffleModeEnabled == true) }
+
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+    androidx.compose.runtime.DisposableEffect(fullscreen, activity) {
+        if (fullscreen && activity != null && file.kind == MediaKind.VIDEO) {
+            val previousOrientation = activity.requestedOrientation
+            val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                activity.requestedOrientation = previousOrientation
+                bars.show(WindowInsetsCompat.Type.systemBars())
+            }
+        } else {
+            onDispose { }
+        }
+    }
 
     androidx.compose.runtime.DisposableEffect(controller) {
         val listener = object : androidx.media3.common.Player.Listener {
@@ -1147,25 +1277,15 @@ private fun PlayerScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("‹ Kembali", color = accent, modifier = Modifier.clickable(onClick = onBack).padding(6.dp))
             Text(if (file.kind == MediaKind.VIDEO) "VIDEO" else "AUDIO", color = accent, fontWeight = FontWeight.Bold)
-        }
-        if (file.kind == MediaKind.VIDEO) {
-            AndroidView(
-                modifier = Modifier.fillMaxWidth().height(230.dp),
-                factory = { context -> PlayerView(context).apply { useController = false; player = controller } },
-                update = { it.player = controller }
-            )
-        } else {
-            val panel = LocalPlayerPanel.current
-            Card(shape = RoundedCornerShape(topStart = 26.dp, bottomEnd = 26.dp)) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().height(230.dp).background(panel),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("♫", color = accent, style = MaterialTheme.typography.displayLarge)
-                    Text("SEDANG DIPUTAR", color = Color.LightGray, fontWeight = FontWeight.Bold)
-                }
+            if (file.kind == MediaKind.VIDEO) {
+                Text("⛶", color = accent, style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.clickable { fullscreen = true }.padding(horizontal = 10.dp))
             }
+        }
+        if (file.kind == MediaKind.VIDEO && !fullscreen) {
+            ThemedVideoFrame(controller, LocalThemeChoice.current, accent)
+        } else {
+            if (file.kind == MediaKind.AUDIO) ThemedVideoFrame(null, LocalThemeChoice.current, accent, audioMode = true)
         }
         Text(file.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text("${file.extension} • ${if (file.kind == MediaKind.AUDIO) "Audio" else "Video"}", color = Color.LightGray)
@@ -1225,6 +1345,30 @@ private fun PlayerScreen(
         }
         Slider(value = volume, onValueChange = { volume = it; muted = false; controller?.volume = it }, valueRange = 0f..1f)
         if (controller == null) Text("Menghubungkan pemutar…", color = Color.LightGray)
+    }
+
+    if (fullscreen && file.kind == MediaKind.VIDEO) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context -> PlayerView(context).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        player = controller
+                    } },
+                    update = { it.player = controller }
+                )
+                TextButton(
+                    onClick = { fullscreen = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(14.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                ) { Text("Keluar fullscreen  ✕", color = Color.White) }
+            }
+        }
     }
 }
 
